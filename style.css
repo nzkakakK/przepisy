@@ -79,7 +79,9 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .steps button { width: 100%; display: grid; grid-template-columns: 34px 1fr; gap: 10px; background: var(--card); border-radius: 20px; padding: 16px 18px 17px 14px; align-items: baseline; }
 .steps .here { outline: 3px solid var(--rim); } .steps i { font: 800 18px/34px var(--head); width: 34px; height: 34px; border-radius: 50%; color: var(--dark); text-align: center; } .steps h3 { font-size: 20px; margin: 22px 0 12px; } .steps li:first-child h3 { margin-top: 2px; } .steps span, .notes { overflow-wrap: anywhere; white-space: pre-line; }
-.src { margin-top: 28px; }
+.pages { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } a.opt { text-decoration: none; } a.opt + .pages { margin-top: 12px; } .cut { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .opt span { min-width: 0; }
+.pages button { height: 200px; padding: 0; border-radius: 16px; overflow: hidden; background: var(--card); } .pages button:only-child { grid-column: 1 / -1; height: 340px; } .pages img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
+.zoom { display: block; width: 100%; max-height: 62vh; padding: 0; overflow: auto; border-radius: 14px; } .zoom img { display: block; width: 100%; } .zoom.big img { width: 260%; max-width: none; }
 
 dialog { color: var(--ink); border: 0; padding: 0; max-width: none; max-height: none; }
 dialog::backdrop { background: rgb(8 14 30 / .5); }
@@ -141,3 +143,4 @@ dialog::backdrop { background: rgb(8 14 30 / .5); }
 #toast { position: fixed; inset: auto 18px calc(env(safe-area-inset-bottom) + 88px); margin: 0 auto; width: fit-content; max-width: calc(100% - 36px); border: 0; background: #17382c; color: #fff; border-radius: 18px; padding: 13px 18px; box-shadow: 0 6px 24px rgb(8 14 30 / .3); }
 #toast:not(.on) { display: none; } #toast.on { display: flex; gap: 18px; align-items: center; } #toast button { color: #ffd35c; font-weight: 700; min-height: 32px; }
 @media (prefers-reduced-motion: reduce) { *, *::before { animation-duration: .01ms !important; } }
+@media (max-width: 350px) { .tabs { gap: 0; } .tabs button { padding: 0 4px; font-size: 14px; } }

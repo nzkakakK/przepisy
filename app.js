@@ -1,6 +1,6 @@
 import { CATEGORIES, parseIngredient, amount, portions, minutes, planIngredients, timers, fold, tidy, stepHead } from './parse.js';
 import { food, motif, catFood, foods } from './food.js';
-import { checkKey, ReadError, photo, fromImages, fromLink, fromText, cleanUrl } from './read.js';
+import { checkKey, ReadError, photo, page, fromImages, fromLink, fromText, cleanUrl } from './read.js';
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const view = $('#view'), dock = $('#dock'), sheet = $('#sheet'), full = $('#full'), cook = $('#cook'), toastEl = $('#toast'), pick = $('#pick');
@@ -18,7 +18,7 @@ const I = {
 };
 
 /** Numer zgodny z CACHE w sw.js. */
-const VERSION = 8;
+const VERSION = 9;
 
 /* ---------- Dane (IndexedDB tego urządzenia) ---------- */
 let recipes = [];
@@ -38,6 +38,21 @@ async function save(r) {
   if (i < 0) recipes.push(r); else recipes[i] = r;
   byDate(); navigator.storage?.persist?.();
 }
+/* Zdjęcia, z których powstał przepis: { id przepisu, pages: [JPEG] }. Osobna baza, żeby lista przepisów nie wczytywała ich do pamięci. */
+const srcDb = new Promise((ok, no) => {
+  const r = indexedDB.open('przepisy-zrodla', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('pages', { keyPath: 'id' });
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+srcDb.catch(() => {});
+async function sources(mode, fn) {
+  const t = (await srcDb).transaction('pages', mode), q = fn(t.objectStore('pages'));
+  return new Promise((ok, no) => { t.oncomplete = () => ok(q?.result); t.onerror = t.onabort = () => no(t.error); });
+}
+const getPages = async id => (await sources('readonly', s => s.get(id)))?.pages || [];
+const setPages = (id, pages) => sources('readwrite', s => pages.length ? s.put({ id, pages }) : s.delete(id));
+const JPEG = /^data:image\/jpeg;base64,[\w+/=]+$/, MAX_PAGES = 12;
+const cleanPages = a => (Array.isArray(a) ? a : []).filter(p => JPEG.test(p)).slice(0, MAX_PAGES);
 const text = (s, n) => String(s ?? '').slice(0, n);
 const posInt = (n, max) => Number.isFinite(+n) && +n >= 1 ? Math.min(max, Math.round(+n)) : null;
 function clean(r) {
@@ -46,7 +61,7 @@ function clean(r) {
   return {
     id: text(r.id || uid(), 40), created: +r.created || Date.now(), title: text(r.title, 160).trim(), category: CATEGORIES.includes(r.category) ? r.category : 'Inne',
     servings: posInt(r.servings, 100), minutes: posInt(r.minutes, 14400), ing: list(r.ing, 300), steps: list(r.steps, 4000), notes: text(r.notes, 4000).trim(),
-    photo: /^data:image\/jpeg;base64,[\w+/=]+$/.test(r.photo) ? r.photo : null, url: /^https?:\/\//.test(r.url) ? text(r.url, 2000) : null
+    photo: JPEG.test(r.photo) ? r.photo : null, url: /^https?:\/\//.test(r.url) ? text(r.url, 2000) : null
   };
 }
 const setting = (k, v) => { try { if (v === undefined) return localStorage.getItem('przepisy.' + k); v ? localStorage.setItem('przepisy.' + k, v) : localStorage.removeItem('przepisy.' + k); } catch { return null; } };
@@ -105,7 +120,7 @@ function recipe(r) {
   const todo = plan(r);
   const base = r.servings, max = base ? Math.max(12, base * 3) : 4, val = scale[r.id] ?? (base || 1), [a, b] = scaleText(r), scalable = r.ing.some(l => parseIngredient(l).qty != null);
   view.className = 'recipe';
-  const tab = !r.ing.length ? 'steps' : !todo.length ? 'ing' : tabs[r.id] || 'ing', panels = [['ing', 'Składniki', r.ing.length], ['steps', 'Przygotowanie', todo.length], ['notes', 'Notatki', r.notes]].filter(p => p[2]);
+  const panels = [['ing', 'Składniki', r.ing.length], ['steps', 'Kroki', todo.length], ['notes', 'Notatki', r.notes], ['src', 'Źródło', true]].filter(p => p[2]), tab = panels.some(p => p[0] === tabs[r.id]) ? tabs[r.id] : panels[0][0];
   const facts = [[I.clock, r.minutes && minutes(r.minutes).replace(' godz.', ' h'), 'Czas'], [I.people, r.servings, 'Porcje'], [I.text, todo.length, 'Kroki']].filter(x => x[1]);
   view.innerHTML = `<header class="bar"><a class="round wide" href="#" data-act="home">${icon(I.back)}Przepisy</a><button class="round" data-act="menu" aria-label="Więcej">${icon(I.dots)}</button></header>
     <div class="hero${r.photo ? '' : ' bare ' + motif(r).color}">${pic(r)}</div>
@@ -119,11 +134,28 @@ function recipe(r) {
       <div class="ings">${r.ing.map((l, i) => ingRow(r, l, i)).join('')}</div></section>` : ''}
     ${todo.length ? `<section data-tab="steps" ${tab === 'steps' ? '' : 'hidden'}><ol class="steps">${todo.map(({ s, stage }, i) => `<li>${stage && stage !== todo[i - 1]?.stage ? `<h3>${typo(stage)}</h3>` : ''}<button data-act="cook" data-i="${i}" ${at[r.id] === i ? 'class="here"' : ''}><i class="${STEP_COLORS[i % STEP_COLORS.length]}">${i + 1}</i><span>${typo(s)}</span></button></li>`).join('')}</ol></section>` : ''}
     ${r.notes ? `<section data-tab="notes" ${tab === 'notes' ? '' : 'hidden'}><p class="notes">${typo(r.notes)}</p></section>` : ''}
-    ${r.url ? `<p class="src"><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Źródło: ${esc(new URL(r.url).hostname.replace(/^www\./, ''))}</a></p>` : ''}</div>`;
+    <section data-tab="src" ${tab === 'src' ? '' : 'hidden'}></section></div>`;
+  drawSource(r);
   const go = at[r.id] < todo.length ? at[r.id] : 0;
   dock.innerHTML = todo.length ? `<button class="btn main" data-act="cook" data-i="${go}">${icon(I.flame)}${go ? `Wróć do kroku ${go + 1}` : 'Gotuj krok po kroku'}</button>` : '';
 }
 const tabs = {}, at = {};
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+/** Zakładka Źródło: strona i zdjęcia, z których powstał przepis. */
+let pages = [];
+async function drawSource(r) {
+  let list = []; try { list = await getPages(r.id); } catch { /* bez zdjęć */ }
+  const box = $('[data-tab=src]', view); if (!box || current()?.id !== r.id) return;
+  pages = list;
+  box.innerHTML = `${r.url ? `<a class="opt" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">${icon(I.link)}<span><strong>${esc(host(r.url))}</strong><small class="cut">${esc(r.url.replace(/^https?:\/\//, ''))}</small></span></a>` : ''}
+    ${pages.length ? `<div class="pages">${pages.map((p, i) => `<button data-act="page" data-i="${i}" aria-label="Zdjęcie źródłowe ${i + 1} z ${pages.length}"><img src="${p}" alt=""></button>`).join('')}</div>` : ''}
+    ${r.url || pages.length ? '' : '<p class="soft">Ten przepis nie ma zapisanego źródła. Możesz dodać zdjęcie albo link.</p>'}
+    <div class="two adds"><button class="btn" data-act="addpage">${icon(I.plus)}Zdjęcie</button><button class="btn" data-act="srclink">${icon(r.url ? I.pen : I.plus)}Link</button></div>`;
+}
+async function changePages(r, list) {
+  try { await setPages(r.id, list); } catch { toast('Nie udało się zapisać. Sprawdź wolne miejsce w telefonie.'); return false; }
+  await drawSource(r); return true;
+}
 function showTab(k) {
   tabs[current().id] = k;
   for (const s of $$('[data-tab]', view)) s.hidden = s.dataset.tab !== k;
@@ -276,11 +308,21 @@ async function read(work, retry) {
   }
 }
 let picking = 'scan', scans = [];
-function choose(mode) { picking = mode; pick.multiple = mode === 'scan'; pick.value = ''; pick.click(); }
+/** Po kolei, bo kilka dużych zdjęć naraz potrafi zapchać pamięć telefonu. */
+async function shrink(files) { const out = []; for (const f of files) out.push(await page(f)); return out; }
+function choose(mode) { picking = mode; pick.multiple = mode !== 'cover'; pick.value = ''; pick.click(); }
 pick.addEventListener('change', async () => {
   const files = [...pick.files]; if (!files.length) return;
   if (picking === 'cover') {
     try { draft.photo = await photo(files[0]); drawCover(); dirty = true; } catch (e) { toast(e.message); }
+    return;
+  }
+  if (picking === 'page') {
+    const r = current(); if (!r) return;
+    try {
+      const old = await getPages(r.id); if (old.length + files.length > MAX_PAGES) return toast(`Jeden przepis może mieć najwyżej ${MAX_PAGES} zdjęć źródłowych.`);
+      if (await changePages(r, [...old, ...await shrink(files)])) toast('Dodano do źródła.');
+    } catch (e) { toast(e instanceof ReadError ? e.message : 'Nie udało się dodać zdjęcia.'); }
     return;
   }
   if (files.length > 8) return toast('Wybierz najwyżej 8 zdjęć jednego przepisu.');
@@ -367,15 +409,21 @@ function cancelEdit() {
   if (!dirty) return full.close();
   openSheet('Porzucić zmiany?', `<button class="btn danger" data-act="discard">Porzuć</button><button class="btn" data-act="closesheet">Wróć do edycji</button>`);
 }
+let saving = false;
 async function submitRecipe(form) {
+  if (saving) return;
   const d = new FormData(form), title = d.get('title').replace(/\s+/g, ' ').trim();
   if (!title) { toast('Wpisz nazwę przepisu.'); return form.elements.title.focus(); }
   const r = clean({ ...draft, id: draft.id || uid(), title, category: d.get('category'), servings: parseInt(d.get('servings')), minutes: parseInt(d.get('minutes')), notes: d.get('notes') });
   if (!r.ing.length && !r.steps.length) return toast('Dodaj składniki albo kroki.');
-  try { await save(r); } catch { return toast('Nie udało się zapisać. Sprawdź wolne miejsce w telefonie.'); }
+  let lost = false; saving = true;
+  try {
+    if (draft.scans?.length) try { await setPages(r.id, await shrink(draft.scans)); } catch { lost = true; }
+    await save(r);
+  } catch { return toast('Nie udało się zapisać. Sprawdź wolne miejsce w telefonie.'); } finally { saving = false; }
   delete scale[r.id]; delete ticked[r.id]; full.close();
   if (current()?.id === r.id) render(); else location.hash = 'p/' + r.id;
-  toast('Zapisano przepis.');
+  toast(lost ? 'Zapisano przepis, ale bez zdjęć źródłowych.' : 'Zapisano przepis.');
 }
 
 /* ---------- PDF i kopia ---------- */
@@ -421,7 +469,10 @@ function importBackup() {
   i.onchange = async () => {
     try {
       const d = JSON.parse(await i.files[0].text()); if (d.app !== 'przepisy' || !Array.isArray(d.recipes)) throw 0;
-      const l = d.recipes.map(clean); await store('readwrite', s => { l.forEach(r => s.put(r)); }); recipes = await store('readonly', s => s.getAll()); byDate();
+      const l = d.recipes.map(clean); await store('readwrite', s => { l.forEach(r => s.put(r)); });
+      const src = l.map(({ id }, i) => ({ id, pages: cleanPages(d.recipes[i].sources) })).filter(x => x.pages.length);
+      if (src.length) await sources('readwrite', s => { src.forEach(x => s.put(x)); }).catch(() => {});
+      recipes = await store('readonly', s => s.getAll()); byDate();
       sheet.close(); render(); toast(`Wczytano przepisy: ${l.length}.`);
     } catch { toast('To nie jest prawidłowa kopia przepisów.'); }
   };
@@ -433,6 +484,12 @@ const SAMPLE = {
   steps: ['Do miski wsyp mąkę i sól. Dodaj jajka oraz mleko i wymieszaj na gładkie ciasto bez grudek.', 'Wlej wodę gazowaną i olej, wymieszaj i odstaw na 20 minut.', 'Rozgnieć twaróg ze śmietaną, cukrem i wanilią na gładki krem.', 'Dobrze rozgrzej patelnię. Wylewaj cienką warstwę ciasta i smaż około 1 minuty z każdej strony.', 'Posmaruj naleśniki twarogiem i złóż w trójkąty. Przed podaniem możesz je podsmażyć na maśle na złoto.'],
   notes: 'Pierwszy naleśnik zwykle się nie udaje. To normalne.'
 };
+
+async function setLink(url) {
+  const r = { ...current(), url };
+  try { await save(r); } catch { return toast('Nie udało się zapisać.'); }
+  sheet.close(); drawSource(r); toast(url ? 'Zapisano link.' : 'Usunięto link.');
+}
 
 /* ---------- Zdarzenia ---------- */
 const acts = {
@@ -466,13 +523,20 @@ const acts = {
   unit: b => { const q = $('[name=q]', sheet), v = b.dataset.v, s = q.value.trim(); q.value = /^[½¼¾]$/.test(v) ? (/^\d+$/.test(s) ? s + v : v + s.replace(/^[\d.,½¼¾\s]+/, ' ')) : (s.match(/^[\d.,½¼¾\s–-]+/)?.[0].trim() || '1') + ' ' + v; },
   fillservings: () => $('[name=servings]', full).focus(),
   showscan: () => openSheet('Twoje zdjęcie', `<div class="scans">${scanUrls.map(u => `<img src="${u}" alt="Zdjęcie źródłowe">`).join('')}</div>`),
+  addpage: () => choose('page'),
+  page: b => { const i = +b.dataset.i; openSheet('Zdjęcie źródłowe', `<button class="zoom" data-act="zoom" aria-label="Powiększ lub pomniejsz"><img src="${pages[i]}" alt="Zdjęcie źródłowe"></button><p class="hint">Dotknij zdjęcia, aby je powiększyć.</p><button class="btn danger" data-act="droppage" data-i="${i}">Usuń to zdjęcie</button>`); },
+  zoom: (b, e) => { const im = $('img', b), q = im.getBoundingClientRect(), x = (e.clientX - q.left) / q.width, y = (e.clientY - q.top) / q.height, big = b.classList.toggle('big'), n = im.getBoundingClientRect(); if (big) { b.scrollLeft = x * n.width - b.clientWidth / 2; b.scrollTop = y * n.height - b.clientHeight / 2; } },
+  droppage: async b => { const r = current(), old = pages; sheet.close(); if (await changePages(r, old.filter((_, i) => i !== +b.dataset.i))) toast('Usunięto zdjęcie.', () => changePages(r, old)); },
+  srclink: () => { const u = current().url; openSheet('Link do źródła', `<form data-form="srclink" novalidate><label class="f">Adres strony<input name="url" type="url" inputmode="url" value="${esc(u || '')}" placeholder="https://" autocomplete="off" autocapitalize="off"></label><button class="btn main">Zapisz link</button></form>${u ? '<button class="btn danger" data-act="droplink">Usuń link</button>' : ''}`); if (!u) $('input', sheet).focus(); },
+  droplink: () => setLink(null),
   sharepdf: () => share(pdf), delkey: () => { setting('gemini', ''); settingsSheet(); toast('Gemini wyłączony, klucz usunięty z telefonu.'); },
-  export: async () => { const d = new Date().toLocaleDateString('sv'); if (await share(new File([JSON.stringify({ app: 'przepisy', recipes })], `przepisy-${d}.json`, { type: 'application/json' }))) sheet.close(); }
+  export: async () => { let src = {}; try { src = Object.fromEntries((await sources('readonly', s => s.getAll())).map(x => [x.id, x.pages])); } catch { return toast('Nie udało się odczytać zdjęć źródłowych. Spróbuj ponownie.'); }
+    const d = new Date().toLocaleDateString('sv'); if (await share(new File([JSON.stringify({ app: 'przepisy', recipes: recipes.map(r => ({ ...r, sources: src[r.id] })) })], `przepisy-${d}.json`, { type: 'application/json' }))) sheet.close(); }
 };
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
   if (b.dataset.act === 'home') { e.preventDefault(); location.hash = ''; return; }
-  acts[b.dataset.act]?.(b);
+  acts[b.dataset.act]?.(b, e);
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'range') setScale(+e.target.value);
@@ -484,6 +548,7 @@ document.addEventListener('submit', e => {
   ({
     recipe: () => submitRecipe(f), item: () => { if (keepItem()) sheet.close(); else toast('Wpisz treść albo usuń ten wiersz.'); },
     link: () => { const raw = d.get('url'), u = cleanUrl(raw); u ? read(p => fromLink(u, ai(), p), m => linkSheet(u, m)) : linkSheet(raw, 'To nie wygląda na adres strony.'); },
+    srclink: () => { const u = cleanUrl(d.get('url')); u ? setLink(u) : toast('To nie wygląda na adres strony.'); },
     paste: () => { const t = d.get('text'); read(p => fromText(t, ai(), p), m => pasteSheet(t, m)); },
     key: async () => {
       const k = d.get('key').replace(/\s+/g, ''), b = $('.main', f); if (k.length < 20) return toast('To nie wygląda na cały klucz. Skopiuj go jeszcze raz.');
@@ -500,7 +565,10 @@ document.addEventListener('submit', e => {
 
 /* ---------- Start ---------- */
 setting('klucz', ''); setting('model', ''); // po dawnym płatnym odczycie
-try { recipes = await store('readonly', s => s.getAll()); byDate(); } catch { toast('Pamięć przeglądarki jest zablokowana, więc przepisy się nie zapiszą.'); }
+try { recipes = await store('readonly', s => s.getAll()); byDate();
+  // Zdjęcia źródłowe usuniętych przepisów (do tej pory działało „Cofnij”)
+  sources('readonly', s => s.getAllKeys()).then(ids => { const gone = ids.filter(id => !recipes.some(r => r.id === id)); if (gone.length) return sources('readwrite', s => { gone.forEach(id => s.delete(id)); }); }).catch(() => {});
+} catch { toast('Pamięć przeglądarki jest zablokowana, więc przepisy się nie zapiszą.'); }
 render();
 if ('serviceWorker' in navigator) {
   const had = navigator.serviceWorker.controller;

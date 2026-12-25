@@ -28,6 +28,11 @@ export async function photo(src, crop) {
   const k = Math.min(1, 1200 / Math.max(x2 - x1, y2 - y1));
   return draw(img, (x2 - x1) * k, (y2 - y1) * k, [x1, y1, x2, y2]).toDataURL('image/jpeg', 0.82);
 }
+/** Zdjęcie źródłowe do zachowania: czytelne, ale lżejsze. Limit pola, nie boku, bo zrzuty bywają bardzo długie. */
+export async function page(src) {
+  const img = await loadImage(src), w = img.naturalWidth, h = img.naturalHeight, k = Math.min(1, Math.sqrt(3e6 / (w * h)));
+  return draw(img, w * k, h * k).toDataURL('image/jpeg', 0.78);
+}
 /** Obraz do wysłania: wystarczająco duży na drobny druk, a nie za ciężki dla telefonu. */
 function fitted(img) {
   const w = img.naturalWidth, h = img.naturalHeight;
