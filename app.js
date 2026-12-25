@@ -1,4 +1,4 @@
-import { CATEGORIES, parseIngredient, amount, portions, minutes, stepIngredients, timers, fold, tidy, stepHead } from './parse.js';
+import { CATEGORIES, parseIngredient, amount, portions, minutes, planIngredients, timers, fold, tidy, stepHead } from './parse.js';
 import { food, motif, catFood, foods } from './food.js';
 import { MODELS, ReadError, photo, fromImages, fromLink, fromText, cleanUrl } from './read.js';
 
@@ -11,6 +11,7 @@ const icon = p => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d
 const I = {
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', book: 'M12 6c-2-1.6-5-2-8-1.5v13c3-.5 6-.1 8 1.5 2-1.6 5-2 8-1.5v-13c-3-.5-6-.1-8 1.5zM12 6v13',
   plus: 'M12 5v14M5 12h14', close: 'M6 6l12 12M18 6L6 18', back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4 4',
+  people: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 19c0-3.200 2.300-5 5.500-5s5.500 1.800 5.500 5M15.500 5.300a3 3 0 0 1 0 5.400M17 14.300c2.200.6 3.500 2.300 3.500 4.700',
   camera: 'M4 8h4l1.5-2.5h5L16 8h4v11H4zM12 10a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4', link: 'M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1',
   text: 'M5 6h14M5 10h14M5 14h14M5 18h8', pen: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', dots: 'M5 12h.01M12 12h.01M19 12h.01', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2',
   check: 'M5 12.500l4.5 4.500L19 7.5', trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', up: 'M12 15V4M8 8l4-4 4 4M5 13v7h14v-7', flame: 'M12 3c1 4 5 5.5 5 10.500a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 1.7 2C11 9 10.5 6 12 3z'
@@ -59,7 +60,7 @@ const meta = r => [r.minutes && minutes(r.minutes), r.servings && portions(r.ser
 function cards() {
   const q = fold(query.trim());
   const l = recipes.filter(r => (!cat || r.category === cat) && (!q || fold(r.title + ' ' + r.ing.join(' ')).includes(q)));
-  return l.length ? l.map(r => `<a class="card" href="#p/${esc(r.id)}"><span class="pic">${pic(r)}</span><strong>${typo(r.title)}</strong><small>${esc(meta(r))}</small></a>`).join('')
+  return l.length ? l.map(r => `<a class="card" href="#p/${esc(r.id)}"><span class="pic">${pic(r)}</span><span class="info"><strong>${typo(r.title)}</strong><small>${esc(meta(r))}</small></span>${icon(I.next)}</a>`).join('')
     : '<p class="soft none">Nie ma takiego przepisu. Spróbuj innego słowa lub składnika.</p>';
 }
 function home() {
@@ -67,12 +68,12 @@ function home() {
   if (cat && !used.includes(cat)) cat = '';
   const install = iOS && !standalone ? `<div class="note"><strong>Najpierw dodaj aplikację do ekranu początkowego.</strong> W Safari wybierz Udostępnij, a potem „Do ekranu początkowego”. Przepisy zapisane w Safari nie przejdą do aplikacji z ikony.</div>` : '';
   view.className = 'home';
-  view.innerHTML = `<div class="band"><header class="top"><h1>Co dziś gotujemy?</h1>
+  view.innerHTML = `<div class="band"><header class="top"><h1>Moje przepisy</h1>
     ${recipes.length ? `<button class="round" data-act="book" aria-label="Książka do druku (PDF)">${icon(I.book)}</button>` : ''}
     <button class="round" data-act="settings" aria-label="Ustawienia">${icon(I.gear)}</button></header><div class="parade" aria-hidden="true">${['pizza', 'avocado', 'burger', 'pasta', 'fries', 'broccoli'].map(food).join('')}</div></div>${install}
     ${recipes.length ? `<label class="search">${icon(I.search)}<input id="q" type="search" placeholder="Szukaj nazwy lub składnika" value="${esc(query)}" enterkeyhint="search" autocomplete="off"></label>
     ${used.length > 1 ? `<div class="chips">${['', ...used].map(c => `<button data-act="cat" data-v="${c}" aria-pressed="${c === cat}">${c ? food(catFood(c)) : ''}${c || 'Wszystkie'}</button>`).join('')}</div>` : ''}
-    <div class="grid" id="grid">${cards()}</div>`
+    <div class="list" id="grid">${cards()}</div>`
     : `<div class="empty"><h2>Dodaj pierwszy przepis</h2>
       <p class="soft">Zrób zdjęcie kartki lub strony z książki, wybierz zrzut ekranu albo wklej link. Aplikacja sama wypełni składniki i kroki.</p>
       <button class="btn" data-act="sample">Pokaż na przykładzie</button></div>`}`;
@@ -86,7 +87,7 @@ const times = f => f.toLocaleString('pl-PL', { maximumFractionDigits: 2 });
 function scaleText(r) {
   const f = factorOf(r);
   return r.servings ? [portions(scale[r.id] ?? r.servings), Math.abs(f - 1) < 0.001 ? 'Tyle, ile w przepisie' : `${times(f)} × przepis na ${r.servings}`]
-    : [`${times(f)} × przepis`, 'Przepis nie podaje liczby porcji'];
+    : [`${times(f)} × przepis`, 'Nie znam liczby porcji w przepisie'];
 }
 function ingRow(r, line, i) {
   const p = parseIngredient(line);
@@ -100,17 +101,31 @@ function recipe(r) {
   const todo = plan(r);
   const base = r.servings, max = base ? Math.max(12, base * 3) : 4, val = scale[r.id] ?? (base || 1), [a, b] = scaleText(r), scalable = r.ing.some(l => parseIngredient(l).qty != null);
   view.className = 'recipe';
-  view.innerHTML = `<header class="bar"><a class="round" href="#" data-act="home" aria-label="Wróć do listy">${icon(I.back)}</a><button class="round" data-act="menu" aria-label="Więcej">${icon(I.dots)}</button></header>
+  const tab = !r.ing.length ? 'steps' : !todo.length ? 'ing' : tabs[r.id] || 'ing', panels = [['ing', 'Składniki', r.ing.length], ['steps', 'Przygotowanie', todo.length], ['notes', 'Notatki', r.notes]].filter(p => p[2]);
+  const facts = [[I.clock, r.minutes && minutes(r.minutes).replace(' godz.', ' h'), 'Czas'], [I.people, r.servings, 'Porcje'], [I.text, todo.length, 'Kroki']].filter(x => x[1]);
+  view.innerHTML = `<header class="bar"><a class="round wide" href="#" data-act="home">${icon(I.back)}Przepisy</a><button class="round" data-act="menu" aria-label="Więcej">${icon(I.dots)}</button></header>
     <div class="hero${r.photo ? '' : ' bare ' + motif(r).color}">${pic(r)}</div>
-    <div class="body"><h1>${typo(r.title)}</h1><p class="soft meta">${[r.category, r.minutes && minutes(r.minutes)].filter(Boolean).map(esc).join(', ')}</p>
-    ${r.ing.length ? `<section><h2>Składniki</h2>${scalable ? `<div class="scale"><div><strong id="sv" class="num">${a}</strong><small id="sf">${b}</small></div>
+    <div class="body"><h1>${typo(r.title)}</h1><p class="soft meta">${esc(r.category)}</p>
+    ${facts.length ? `<dl class="facts">${facts.map(([i, v, n]) => `<div>${icon(i)}<dd>${esc(v)}</dd><dt>${n}</dt></div>`).join('')}</dl>` : ''}
+    ${panels.length > 1 ? `<nav class="tabs" role="tablist">${panels.map(([k, n]) => `<button role="tab" data-act="tab" data-v="${k}" aria-selected="${k === tab}">${n}</button>`).join('')}</nav>` : ''}
+    ${r.ing.length ? `<section data-tab="ing" ${tab === 'ing' ? '' : 'hidden'}>${scalable ? `<div class="scale"><div><strong id="sv" class="num">${a}</strong><small id="sf">${b}</small></div>
       <button class="round" data-act="scale" data-d="-1" aria-label="Mniej">${icon('M6 12h12')}</button><button class="round" data-act="scale" data-d="1" aria-label="Więcej porcji">${icon(I.plus)}</button>
-      <input id="range" type="range" min="${base ? 1 : .25}" max="${max}" step="${base ? 1 : .25}" value="${val}" aria-label="Liczba porcji" aria-valuetext="${a}" style="--p:${pct(val, base ? 1 : .25, max)}"></div>` : ''}
+      <input id="range" type="range" min="${base ? 1 : .25}" max="${max}" step="${base ? 1 : .25}" value="${val}" aria-label="Liczba porcji" aria-valuetext="${a}" style="--p:${pct(val, base ? 1 : .25, max)}">
+      ${base ? '' : `<button class="ln" data-act="edit">Wpisz liczbę porcji</button>`}</div>` : ''}
       <div class="ings">${r.ing.map((l, i) => ingRow(r, l, i)).join('')}</div></section>` : ''}
-    ${todo.length ? `<section><h2>Przygotowanie</h2><ol class="steps">${todo.map(({ s, stage }, i) => `<li>${stage && stage !== todo[i - 1]?.stage ? `<h3>${typo(stage)}</h3>` : ''}<button data-act="cook" data-i="${i}"><i class="${STEP_COLORS[i % STEP_COLORS.length]}">${i + 1}</i><span>${typo(s)}</span></button></li>`).join('')}</ol></section>` : ''}
-    ${r.notes ? `<section><h2>Notatki</h2><p class="notes">${typo(r.notes)}</p></section>` : ''}
+    ${todo.length ? `<section data-tab="steps" ${tab === 'steps' ? '' : 'hidden'}><ol class="steps">${todo.map(({ s, stage }, i) => `<li>${stage && stage !== todo[i - 1]?.stage ? `<h3>${typo(stage)}</h3>` : ''}<button data-act="cook" data-i="${i}" ${at[r.id] === i ? 'class="here"' : ''}><i class="${STEP_COLORS[i % STEP_COLORS.length]}">${i + 1}</i><span>${typo(s)}</span></button></li>`).join('')}</ol></section>` : ''}
+    ${r.notes ? `<section data-tab="notes" ${tab === 'notes' ? '' : 'hidden'}><p class="notes">${typo(r.notes)}</p></section>` : ''}
     ${r.url ? `<p class="src"><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Źródło: ${esc(new URL(r.url).hostname.replace(/^www\./, ''))}</a></p>` : ''}</div>`;
-  dock.innerHTML = todo.length ? `<button class="btn main" data-act="cook" data-i="0">${icon(I.flame)}Zacznij gotowanie</button>` : '';
+  const go = at[r.id] < todo.length ? at[r.id] : 0;
+  dock.innerHTML = todo.length ? `<button class="btn main" data-act="cook" data-i="${go}">${icon(I.flame)}${go ? `Wróć do kroku ${go + 1}` : 'Gotuj krok po kroku'}</button>` : '';
+}
+const tabs = {}, at = {};
+function showTab(k) {
+  tabs[current().id] = k;
+  for (const s of $$('[data-tab]', view)) s.hidden = s.dataset.tab !== k;
+  for (const b of $$('.tabs button', view)) b.setAttribute('aria-selected', b.dataset.v === k);
+  const t = $('.tabs', view).getBoundingClientRect(), top = $(`[data-tab=${k}]`, view).getBoundingClientRect().top;
+  if (top < t.bottom) scrollBy(0, top - t.bottom - 16);
 }
 const pct = (v, min, max) => ((v - min) / (max - min) * 100).toFixed(1) + '%';
 function setScale(v) {
@@ -133,24 +148,24 @@ addEventListener('scroll', () => { if (last === '' && !location.hash) homeScroll
 addEventListener('hashchange', render);
 
 /* ---------- Gotowanie krok po kroku ---------- */
-let step = 0, cooking = null, path = [], wake = null;
+let step = 0, cooking = null, path = [], needs = null, wake = null;
 async function keepAwake(on) {
   try { if (on) { wake ||= await navigator.wakeLock?.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } else { await wake?.release(); wake = null; } } catch { wake = null; }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cook.open) keepAwake(true); });
 const STEP_COLORS = ['yolk', 'pink', 'lime', 'sky', 'tomato'];
-function openCook(i) { cooking = current(); step = i; if (!cooking) return; path = plan(cooking); drawCook(); if (!cook.open) cook.showModal(); keepAwake(true); }
+function openCook(i) { cooking = current(); step = i; if (!cooking) return; path = plan(cooking); needs = planIngredients(path, cooking.ing.map(parseIngredient)); drawCook(); if (!cook.open) cook.showModal(); keepAwake(true); }
 /** Ilustracja kroku: rozpoznany składnik albo motyw przepisu. */
 const stepFood = (used, r) => [['egg', /^jaj/], ['tomato', /pomidor|papryk/], ['broccoli', /broku|warzyw/], ['avocado', /awokad/], ['fish', /ryb|losos|dorsz/], ['pasta', /makaron|spaghetti/], ['fries', /ziemniak/], ['bread', /chleb|bulk/]].find(([, re]) => used.some(p => re.test(fold(p.name))))?.[0] || motif(r).k;
 function drawCook(dir = 0) {
-  const r = cooking, n = path.length, { s, stage } = path[step], f = factorOf(r), used = stepIngredients(s, r.ing.map(parseIngredient));
+  const r = cooking, n = path.length, { s, stage } = path[step], f = factorOf(r), used = needs(step);
   const fixed = Math.abs(f - 1) > 0.001 && /\d\s*(?:g|dag|kg|ml|l|szkl|łyż|szt)/i.test(s);
-  cook.className = STEP_COLORS[step % STEP_COLORS.length];
-  cook.innerHTML = `<div class="cook"><header><button class="round" data-act="endcook" aria-label="Zamknij gotowanie">${icon(I.close)}</button><strong>${esc(r.title)}</strong></header>
+  at[r.id] = step; cook.className = STEP_COLORS[step % STEP_COLORS.length]; bars(getComputedStyle(cook).backgroundColor);
+  cook.innerHTML = `<div class="cook"><header><button class="round wide" data-act="endcook">${icon(I.close)}Cały przepis</button><strong>${esc(r.title)}</strong></header>
     <nav class="dots" aria-label="Kroki">${path.map((_, i) => `<button data-act="goto" data-i="${i}" class="${i < step ? 'done' : ''}" ${i === step ? 'aria-current="step"' : ''} aria-label="Krok ${i + 1}"></button>`).join('')}</nav>
     <div class="now ${dir > 0 ? 'fwd' : dir < 0 ? 'rev' : ''}" tabindex="-1"><div class="count"><span>Krok ${step + 1} z ${n}${stage ? `<small>${typo(stage)}</small>` : ''}</span>${food(used.length ? stepFood(used, r) : motif(r).k)}</div><p class="say ${s.length > 260 ? 'long' : s.length > 130 ? 'mid' : ''}">${typo(s)}</p>
       ${timers(s).map(t => `<button class="timer" data-act="timer" data-s="${t.sec}">${icon(I.clock)}Minutnik ${t.label}</button>`).join('')}
-      ${used.length ? `<div class="need">${used.map(p => `<div><span>${esc(p.name)}</span><b>${esc(amount(p, f))}</b></div>`).join('')}</div>` : ''}
+      ${used.length ? `<div class="need">${used.map(p => `<div><span>${esc(p.name)}${p.from ? `<small>${esc(p.from)}</small>` : ''}</span><b>${esc(amount(p, f))}</b></div>`).join('')}</div>` : ''}
       ${fixed ? `<p class="warn">Tekst kroku podaje ilości z oryginału. Przeliczone na ${r.servings ? esc(portions(scale[r.id])) : times(f) + ' × przepis'} są na liście składników.</p>` : ''}</div>
     <div class="clocks" data-clocks></div>
     <footer><button class="btn" data-act="prev" ${step ? '' : 'disabled'} aria-label="Poprzedni krok">${icon(I.back)}</button>
@@ -159,10 +174,17 @@ function drawCook(dir = 0) {
 }
 function move(d) {
   const n = step + d;
-  if (n < 0) return; if (n >= path.length) return cook.close();
+  if (n < 0) return; if (n >= path.length) { delete at[cooking.id]; return cook.close(); }
   step = n; drawCook(d); $('.now', cook).focus({ preventScroll: true });
 }
-cook.addEventListener('close', () => { keepAwake(false); clocks(); });
+// Wyjście z gotowania na dowolnym kroku: cały przepis otwiera się na tym samym miejscu listy kroków
+cook.addEventListener('close', () => {
+  keepAwake(false); bars(); if (current()) { tabs[current().id] = 'steps'; render(); }
+  const el = $('.here', view); if (el) el.scrollIntoView({ block: 'center' }); else if (current()) scrollTo(0, 0);
+  clocks();
+});
+/** Kolor paska stanu telefonu taki jak ekran pod nim. */
+function bars(c) { document.body.style.background = c || ''; for (const m of $$('meta[name=theme-color]')) m.content = c || '#ffd95a'; }
 let touch = null;
 cook.addEventListener('touchstart', e => { touch = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, { passive: true });
 cook.addEventListener('touchend', e => {
@@ -368,7 +390,7 @@ const acts = {
   abort: () => { job++; busy = false; sheet.close(); },
   scale: b => { const el = $('#range'); setScale(+el.value + b.dataset.d * el.step); },
   tick: b => { const s = ticked[current().id] ||= new Set(), i = +b.dataset.i; s.has(i) ? s.delete(i) : s.add(i); b.setAttribute('aria-pressed', s.has(i)); },
-  cook: b => openCook(+b.dataset.i), endcook: () => cook.close(), next: () => move(1), prev: () => move(-1), goto: b => { const i = +b.dataset.i, d = i - step; step = i; drawCook(d); },
+  cook: b => openCook(+b.dataset.i), endcook: () => cook.close(), tab: b => showTab(b.dataset.v), next: () => move(1), prev: () => move(-1), goto: b => { const i = +b.dataset.i, d = i - step; step = i; drawCook(d); },
   timer: b => startTimer(+b.dataset.s), untimer: b => { running = running.filter(t => t.id !== b.dataset.id); clocks(); },
   menu: () => openSheet(current().title, `<div class="opts">${row('edit', I.pen, 'Edytuj', 'Składniki, kroki, zdjęcie')}${row('pdf', I.book, 'PDF do druku', 'Z bieżącą liczbą porcji')}${row('delete', I.trash, 'Usuń', 'Można cofnąć zaraz po usunięciu')}</div>`),
   edit: () => { const r = current(); sheet.close(); editor(r); }, pdf: () => onePdf(current()),

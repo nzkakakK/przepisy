@@ -118,17 +118,42 @@ export const minutes = m => m < 60 ? `${m} min` : `${Math.floor(m / 60)} godz.${
 
 /* ---------- Składniki użyte w kroku ---------- */
 export const fold = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
-const ADJ = /^(swiez|duz|mal[eyai]|sredni|drobn|posiek|cieple|ciepla|zimn|mlod|czerwon|zolt|bial[eyai]|zielon|slodk|ostr|mielon|suszon|gotowan|ugotowan|wedzon|surow|dojrzal|miekk|roztopion|rozpuszcz|startego|starta|starty|obran|pokroj|swiezo|ulubion|dobr|extra|czarn|gorzk)/;
-export function stepIngredients(step, list) {
-  const words = fold(step).match(/[a-z]+/g) || [];
-  return list.filter(p => {
-    if (p.head) return false;
-    const key = (fold(p.name.replace(/\(.*?\)/g, '')).match(/[a-z]{3,}/g) || []).find(w => !ADJ.test(w));
-    if (!key) return false;
-    const n = key.length;
-    const stem = /^jaj/.test(key) ? 'jaj' : /^cuk(ier|r)/.test(key) ? 'cuk' : key.slice(0, n <= 4 ? 3 : Math.max(4, n - 3));
-    return words.some(w => w.startsWith(stem) && w.length <= n + 2);
-  });
+const ADJ = /^(swiez|duz|mal[eyai]|sredni|drobn|posiek|cieple|ciepla|zimn|mlod|czerwon|zolt|bial[eyai]|zielon|slodk|ostr|mielon|suszon|gotowan|ugotowan|wedzon|surow|dojrzal|miekk|roztopion|rozpuszcz|startego|starta|starty|obran|pokroj|swiezo|ulubion|dobr|extra|czarn|gorzk|wytrawn|maslan|lodow|korzen|korzeni|natk|pecz|glowk|galaz|plast|ziarn|puszk|kostk)/;
+const stemOf = name => {
+  const key = (fold(name.replace(/\(.*?\)/g, '')).match(/[a-z]{3,}/g) || []).find(w => !ADJ.test(w) && !/^(?:opcjonaln|odrobin|szczypt|troch)/.test(w));
+  return !key ? null : /^jaj/.test(key) ? 'jaj' : /^cuk(ier|r)/.test(key) ? 'cuk' : /^lis[ct]/.test(key) ? 'lis' : key.slice(0, key.length <= 4 ? 3 : Math.max(4, key.length - 3));
+};
+const wordsOf = t => fold(t).match(/[a-z]+/g) || [];
+const hits = (words, st) => st && words.some(w => w.startsWith(st) && w.length <= st.length + (st.length > 3 || st === 'jaj' ? 5 : 3));
+export function stepIngredients(step, list) { const w = wordsOf(step); return list.filter(p => !p.head && hits(w, stemOf(p.name))); }
+
+/** Przypisuje etapom gotowania grupy składników: [{s, stage}] i lista składników → funkcja kroku. */
+export function planIngredients(path, list) {
+  const groups = []; for (const p of list) { if (p.head || !groups.length) groups.push({ head: p.head || '', items: [] }); if (!p.head) groups.at(-1).items.push(p); }
+  const full = groups.filter(g => g.items.length), stages = [...new Set(path.map(p => p.stage))], own = new Map();
+  if (full.length > 1 && stages.length > 1) {
+    const headStems = g => wordsOf(g.head).filter(w => w.length > 3 && !ADJ.test(w)).map(w => w.slice(0, Math.max(4, w.length - 3)));
+    const named = st => full.find(g => headStems(g).some(h => wordsOf(st).some(w => w.startsWith(h))));
+    const taken = new Set(stages.map(named).filter(Boolean));
+    let last = 0;
+    for (const st of stages) {
+      const direct = named(st); if (direct) { own.set(st, direct); last = full.indexOf(direct); continue; }
+      // Bez wspólnej nazwy: grupa, z której etap używa najwięcej składników; zajęte przez inny etap odpadają
+      const w = wordsOf(path.filter(p => p.stage === st).map(p => p.s).join(' '));
+      const score = full.map((g, i) => (taken.has(g) ? -1 : 0) + g.items.filter(p => hits(w, stemOf(p.name))).length + (headStems(g).some(h => w.some(x => x.startsWith(h))) ? 1.5 : 0) + (i >= last ? 0.4 : 0) - Math.abs(i - last) * 0.1);
+      const best = Math.max(...score); if (best >= 1.3) { const g = full[score.indexOf(best)]; own.set(st, g); last = full.indexOf(g); }
+    }
+  }
+  const pick = i => {
+    const { s, stage } = path[i], all = stepIngredients(s, list).filter(p => p.qty != null), g = own.get(stage);
+    const mine = g ? all.filter(p => g.items.includes(p)) : all, have = new Set(mine.map(p => stemOf(p.name)));
+    // Składnik spoza grupy tylko wtedy, gdy grupa etapu nie ma własnego, a nazwa jest jednoznaczna
+    const rest = g ? all.filter(p => !mine.includes(p) && !have.has(stemOf(p.name)) && all.filter(q => stemOf(q.name) === stemOf(p.name)).length === 1 && !g.items.some(q => stemOf(q.name) === stemOf(p.name))) : [];
+    const res = [...mine, ...rest], twice = p => res.some(q => q !== p && stemOf(q.name) === stemOf(p.name));
+    return res.map(p => ({ ...p, from: !g && twice(p) ? full.find(x => x.items.includes(p))?.head || '' : '' }));
+  };
+  // Składnik pokazujemy przy pierwszym użyciu w etapie, nie przy każdej wzmiance
+  return i => { const seen = new Set(); for (let j = 0; j < i; j++) if (path[j].stage === path[i].stage) for (const p of pick(j)) seen.add(p.name + p.qty); return pick(i).filter(p => !seen.has(p.name + p.qty)); };
 }
 
 /** Czasy z tekstu kroku: [{label, sec}]. */
@@ -181,7 +206,7 @@ export function splitSteps(text) {
 }
 
 export function findServings(t) {
-  const m = t.match(/(?:porcj[aei]|porcji|osób|osoby)\s*:\s*(\d{1,2})/iu) || t.match(/(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\s*(?:porcj|os[óo]b|servings)/iu) || t.match(/(?:serves|dla)\s+(\d{1,2})(?!\d)/iu);
+  const m = t.match(/(?:porcj[aei]|porcji|osób|osoby)[^\S\n]*:?[^\S\n]*(\d{1,2})(?!\d)/iu) || t.match(/(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\s*(?:porcj|os[óo]b|servings)/iu) || t.match(/(?:serves|dla)\s+(\d{1,2})(?!\d)/iu);
   return m && +m[1] > 0 ? +m[1] : null;
 }
 export function findMinutes(t) {
@@ -246,7 +271,7 @@ function blocks(lines) {
 
 /** Typowe pomyłki OCR w ilościach. Zwraca [wiersz, czy ilość jest niepewna]. */
 function fixQty(l) {
-  l = l.replace(/^[^\s\d]{0,3}[\]\[}{]\s*/, '');
+  l = l.replace(/^[^\s\d]{0,3}[\]\[}{]\s*/, '').replace(/^[+*•»«.,~-]{1,2}\s+(?=\S)/, '').replace(/^(\d+)[\])|](?=\p{Ll})/u, '$1 ');
   l = l.replace(/^[TIl](?=łyż|liść|szkl|duż|pusz|ząb)/u, '1 ').replace(/^(\d+[.,]\d)\s?[1lI|]\s+(?=(?:wody|bulion|mlek|wina|rosoł|sok|śmietan|piwa|oleju)\p{L}*)/u, '$1 l ')
     .replace(/^(\d+)\s?(kg|ml|dag)(?=\p{L}{4})/u, '$1 $2 ').replace(/^(\d+)(?=\p{Ll}{3})/u, '$1 ').replace(/([.,]\d)1\)/g, '$1 l)');
   l = l.replace(/(\p{L}) % (?=\p{Ll}{3})/u, '$1 ½ ');
@@ -259,6 +284,9 @@ function fixQty(l) {
   let s = l.replace(/^[lI|]\s+(?=\p{Ll})/u, '1 ').replace(/^(\d+)[oO](?=\s?(?:g|ml)(?!\p{L}))/u, '$10').replace(/^Z\s+(?=łyż|szkl|ząb|jaj|pusz)/u, '2 ').replace(/\btyż(?=k|ecz)/gu, 'łyż');
   // „½” wychodzi jako „%”, „17”, „Va”…; zdradza je forma „łyżeczki” (przy 17 byłoby „łyżeczek”)
   const f = s.replace(/^(?:\d?%|[‘'’]?\/?1?7|[‘'’][\dz]?|V[aą2]?|Y[a2]?|[wWxX*]|1[z2]|[yh])\s+(?=(?:łyżeczki|łyżki|szklanki|kostki|puszki|cebuli|pęczka|opakowania|papryki)(?!\p{L}))/u, '½ ');
+  // Zgubiona liczba: „łyżeczka” to jedna, „łyżeczki soli” to pół; do sprawdzenia
+  if (/^(?:łyżeczka|łyżka|szklanka|puszka)\s/u.test(f)) return ['1 ' + f, true];
+  if (/^(?:łyżeczki|łyżki|szklanki)\s/u.test(f)) return ['½ ' + f, true];
   if (/^(?:łyżeczki|łyżki|łyżek|łyżeczek|szklanki|szklanek|ząbki|ząbków|puszki)\s/u.test(f)) return [f, true];
   return [f, f !== s || s !== l && /^2 /.test(s)];
 }
@@ -271,7 +299,7 @@ function cookTime(t) {
 }
 
 export function parseText(text, wrapped = false) {
-  const lines = text.replace(/\r/g, '').replace(/(\d{2,3})\s*[%*"']\s*C(?!\p{L})/gu, '$1°C').replace(/(?<!\d)([12]\d0) ?C(?!\p{L})/gu, '$1°C').replace(/(?<!\p{L})([Ww])iej(?!\p{L})/gu, '$1lej').replace(/(\d) ?[I|](?=[\s)])/g, '$1 l').replace(/[|¦]/g, ' ').split('\n')
+  const lines = text.replace(/\r/g, '').replace(/(\d{2,3})\s*[%*"'°]{1,2}\s*C(?!\p{L})/gu, '$1°C').replace(/(?<!\d)([12]\d0) ?C(?!\p{L})/gu, '$1°C').replace(/(?<!\p{L})([Ww])iej(?!\p{L})/gu, '$1lej').replace(/([źćń])i(?!\p{L})/gu, '$1 i').replace(/(?<!\p{L})ilekko(?: lekko)?/gu, 'i lekko').replace(/(\d) ?[I|](?=[\s)])/g, '$1 l').replace(/[|¦]/g, ' ').split('\n')
     .map(l => l.replace(/^#{1,6}\s*|\*\*|__/g, '').replace(/\s+/g, ' ').trim().replace(/^[lI]\.\s+(?=\p{Lu})/u, '1. '));
   const box = { pre: [], ing: [], steps: [], notes: [], skip: [] };
   for (const b of blocks(lines)) {
@@ -293,6 +321,8 @@ export function parseText(text, wrapped = false) {
   const ing = [], doubt = [];
   src.forEach((raw, i) => {
     if (!/\p{L}{2}/u.test(raw)) return;
+    if (/^\d{1,2}\.\s+\p{Lu}[^\d]{2,40}$/u.test(raw) && src.slice(i + 1).find(Boolean) && !src[i - 1]) raw = raw.replace(/^\d+\.\s+/, '') + ':';
+    if (/:$/.test(raw)) raw = raw.replace(/^[^\s\p{Ll}]{1,3}\s+(?=\p{Lu}\p{Ll}{2})/u, '');
     const bullet = BULLET.test(raw), [l, odd] = fixQty(raw.replace(BULLET, '')), prev = ing.at(-1), p = parseIngredient(l);
     const cont = prev && /^\(/.test(l) && !/:$/.test(prev) || wrapped && prev && !bullet && !p.head && p.qty == null && !/^(?:sól|pieprz|woda|olej|oliwa|przyprawy|zioła|natka|koperek|szczypiorek|bazylia|parmezan|ser)(?![\p{L}])/iu.test(l) && !/:$/.test(prev) && !/^\p{Lu}/u.test(l) && (marked || (spaced && src[i - 1]) || /(?:^|\s)(?:do|z|ze|w|na|i|lub|albo|oraz|od|po|bez|np\.)$|[,(]$/iu.test(prev)
       || /^\p{L}{3,}(?:ego|ej|ych|ich)(?!\p{L})/u.test(l));
@@ -303,16 +333,26 @@ export function parseText(text, wrapped = false) {
     }
   });
 
+  // „18 l wody”, gdy w krokach stoi „1,8 l”: czytnik zgubił przecinek
+  ing.forEach((l, i) => {
+    const m = l.match(/^(\d{2,3})\s?l\s+(?=\p{L})/u); if (!m) return;
+    const dec = [...text.matchAll(/(\d+)[.,](\d)\s?[l1I](?!\p{L}|\d)/gu)].find(d => d[1] + d[2] === m[1]);
+    if (dec || +m[1] >= 10) { ing[i] = `${m[1].slice(0, -1)},${m[1].slice(-1)} l ` + l.slice(m[0].length); if (!doubt.includes(i)) doubt.push(i); }
+  });
+
   // Kroki: każdy etap osobno; numeracja albo odstępy, złamane wiersze sklejane, krótki tytuł kroku dostaje kropkę
   const stages = [[]]; for (const l of box.steps) { if (stepHead(l) && !STEPNO.test(l) && !BULLET.test(l)) stages.push([l]); else stages.at(-1).push(l); }
+  // Warianty podania stoją często obok, ale robi się je na końcu
+  const variant = st => /^(?:wersja|wariant|opcja)\s*\d/iu.test(st[0] || ''); stages.sort((a, b) => variant(a) - variant(b));
   const paras = stages.flatMap(st => {
     const name = st.length && stepHead(st[0]) ? st[0] : null, nos = []; let ps = []; let fresh = true, next = 1;
     const steps = (name ? st.slice(1) : st).map(l => { const m = l.match(/^(\d{1,2})\s+(?=\p{Lu})/u); return m && +m[1] === next ? (next++, l.replace(m[0], m[1] + '. ')) : (STEPNO.test(l) && next++, l); });
     const numbered = steps.filter(l => STEPNO.test(l)).length >= 2;
     for (const l of steps) {
       if (!l) { fresh = true; continue; }
-      const p = ps.at(-1), wrap = p && !/[.!?:]$/.test(p) && /^[\p{Ll}(]/u.test(l), start = STEPNO.test(l) || BULLET.test(l) || (!numbered && fresh && !wrap), t = l.replace(STEPNO, '').replace(BULLET, '');
-      if (start || p == null) { const m = l.match(STEPNO); nos.push(m ? +(m[1] || m[2]) : null); ps.push(t); }
+      const p = ps.at(-1), wrap = p && !/[.!?:]$/.test(p) && /^[\p{Ll}(]/u.test(l), start = STEPNO.test(l) || BULLET.test(l) || (!numbered && fresh && !wrap), t = l.replace(STEPNO, '').replace(BULLET, '').replace(/^[.,]\s+/, '');
+      const lost = numbered && p && p.length >= 45 && !/[.!?:,;]$/.test(p) && /^\p{Lu}(?:\p{Ll}|\s)/u.test(t); // zgubiony numer kroku
+      if (start || lost || p == null) { const m = l.match(STEPNO); nos.push(m ? +(m[1] || m[2]) : null); ps.push(t); }
       else if (/\p{L}-$/u.test(p)) ps[ps.length - 1] = p.slice(0, -1) + t;
       else ps[ps.length - 1] = p + (p && p.length < 45 && !/[.!?:,;]$/.test(p) && /^\p{Lu}/u.test(t) ? '. ' : p ? ' ' : '') + t;
       fresh = false;

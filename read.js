@@ -1,7 +1,7 @@
 /* Odczytywanie przepisów ze zdjęć, linków i tekstu.
    Bez klucza: OCR w telefonie (Tesseract). Z kluczem: Claude, zapytania idą prosto do api.anthropic.com. */
-import { layout, merge, pickTitle, bodyTop, vote } from './layout.js';
-import { CATEGORIES, parseText, fromHtml, guessCategory } from './parse.js';
+import { layout, merge, pickTitle, bodyTop, vote, findPhoto } from './layout.js';
+import { CATEGORIES, parseText, fromHtml, guessCategory, findServings } from './parse.js';
 
 export const MODELS = { 'claude-opus-5-6': 'Dokładny', 'claude-haiku-5-5': 'Oszczędny' };
 export class ReadError extends Error {}
@@ -109,10 +109,11 @@ export async function fromImages(files, ai, progress) {
     }
     return r;
   }
-  const { text, title } = await ocr(imgs, progress);
+  const { text, title, servings, photo: pic } = await ocr(imgs, progress);
   if (text.replace(/\P{L}/gu, '').length < 20) throw new ReadError('Nie widać tu tekstu. Zrób ostrzejsze zdjęcie w dobrym świetle.');
   const r = parseText(text, true);
   if (title) r.title = title;
+  r.servings ||= servings; if (pic) r.photo = pic;
   return { ...r, category: guessCategory(r.title), raw: text };
 }
 
@@ -171,8 +172,9 @@ async function ocr(imgs, progress) {
     };
     const shrink = (c, k, y1 = c.height) => { const o = document.createElement('canvas'); o.width = Math.round(c.width * k); o.height = Math.round(y1 * k); const x = o.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, c.width, y1, 0, 0, o.width, o.height); return o; };
     // Nagłówek w danej skali; light: jasne litery na ciemnym zdjęciu zamienione na czarne na białym
-    const head = (c, k, y1, light) => { const o = shrink(c, k, y1); if (light) { const x = o.getContext('2d'), im = x.getImageData(0, 0, o.width, o.height), d = im.data; for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = Math.min(d[i], d[i + 1], d[i + 2]) > 140 ? 0 : 255; x.putImageData(im, 0, 0); } return o; };
-    let out = '';
+    const tint = (o, light) => { if (light) { const x = o.getContext('2d'), im = x.getImageData(0, 0, o.width, o.height), d = im.data; for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = Math.min(d[i], d[i + 1], d[i + 2]) > 140 ? 0 : 255; x.putImageData(im, 0, 0); } return o; };
+    const head = (c, k, y1, light) => tint(shrink(c, k, y1), light);
+    let out = '', servings = null, pic = null;
     for (const img of imgs) {
       page++; pass = 0;
       const box = content(img), [big, raw] = forOcr(img, box);
@@ -188,9 +190,24 @@ async function ocr(imgs, progress) {
           const t = pickTitle(vote(reads), top); if (t.score > title.score) title = t;
         }
       }
-      out += layout(all) + '\n\n';
+      if (!pic) { // fotografia potrawy na stronie: miniatura przepisu
+        const k = 300 / raw.width, small = shrink(raw, k), box = findPhoto(small.getContext('2d').getImageData(0, 0, small.width, small.height).data, small.width, small.height, all.flat().filter(x => x.c > 70 && x.t.replace(/\P{L}/gu, '').length > 3).map(x => ({ x0: x.x0 * k, y0: x.y0 * k, x1: x.x1 * k, y1: x.y1 * k })));
+        if (box) { const [x0, y0, x1, y1] = box.map(v => v / k); pic = await photo(draw(raw, x1 - x0, y1 - y0, [x0, y0, x1, y1]).toDataURL('image/jpeg', 0.92)); }
+      }
+      const text = layout(all);
+      if (!servings && !findServings(text)) { // „Porcje”, a obok lub pod spodem liczba, której zwykły odczyt nie złapał
+        for (const p of all.flat().filter(x => /^\P{L}*(?:porcj[ei]|osób|osoby)\P{L}*$/iu.test(x.t)).sort((a, b) => a.y0 - b.y0).slice(0, 2)) {
+          const h = p.y1 - p.y0, x0 = Math.max(0, p.x0 - h * 3), y0 = Math.max(0, p.y0 - h * 0.6), x1 = Math.min(raw.width, p.x1 + h * 5), y1 = Math.min(raw.height, p.y1 + h * 2.4), n = {};
+          for (const size of [26, 34, 46]) for (const light of [false, true]) {
+            const k = size / h, c = tint(draw(raw, (x1 - x0) * k, (y1 - y0) * k, [x0, y0, x1, y1]), light), t = (await words(c, '6')).map(l => l.map(x => x.t).join(' ')).join('\n');
+            const m = t.match(/porcj\p{L}*\W*(\d{1,2})(?!\d)/iu) || t.match(/(?:^|\s)(\d{1,2})(?!\d)\s*(?:d\S{0,2}[żz]|os|porcj|$)/imu); if (m && +m[1] > 0) n[m[1]] = (n[m[1]] || 0) + 1;
+          }
+          servings = +Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0] || null; if (servings) break;
+        }
+      }
+      out += text + '\n\n';
     }
-    return { text: out, title: title?.text || '' };
+    return { text: out, title: title?.text || '', servings, photo: pic };
   } catch (e) { console.error(e); throw new ReadError('Czytnik zdjęć się nie uruchomił. Przy pierwszym użyciu potrzebny jest internet.'); }
   finally { w?.terminate(); }
 }

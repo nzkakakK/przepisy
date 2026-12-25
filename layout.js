@@ -92,7 +92,7 @@ export function pickTitle(lines, top) {
   if (!c.length) return { text: '', score: 0, sure: false };
   const best = c.reduce((a, b) => b.h * Math.min(b.c, 85) > a.h * Math.min(a.c, 85) ? b : a), i = c.indexOf(best), take = [best];
   for (const d of [-1, 1]) for (let j = i + d; c[j] && take.length < 3; j += d) { const n = d < 0 ? take[0] : take.at(-1), gap = d < 0 ? n.y0 - c[j].y1 : c[j].y0 - n.y1; if (c[j].big < best.big * 0.6 || gap > best.h * 0.9) break; d < 0 ? take.unshift(c[j]) : take.push(c[j]); }
-  const t = take.map(l => l.ws.map(w => exact(w.t)).join(' ')).join(' ').replace(/^[^\p{L}\d]+|[^\p{L}\d!?)]+$/gu, '');
+  const t = take.map(l => l.ws.map(w => exact(w.t)).join(' ')).join(' ').replace(/(?<!\p{L})(\p{L}{3,}) (?=\1\p{L})/giu, '').replace(/^[^\p{L}\d]+|[^\p{L}\d!?)]+$/gu, '');
   return { text: letters(t) >= 4 ? t.slice(0, 90) : '', score: best.h * letters(t) * best.c / 100, sure: best.c > 80 && best.h > body * 1.35 && best.h < body * 3.5 && letters(t) >= 5 };
 }
 
@@ -211,4 +211,31 @@ function emit(rows, H, out) {
   }
   const full = ls.filter(l => l.ws.length), pitch = full.slice(1).map((l, i) => l.y - full[i].y).filter(d => d > H * 0.6).sort((a, b) => a - b), p = pitch[Math.floor(pitch.length * 0.2)] || H * 1.6;
   full.forEach((l, i) => { if (i && l.y - full[i - 1].y > p * 1.18 + H * 0.08) out.push(''); out.push((l.mark || '') + text(l.ws)); });
+}
+
+/** Szuka na stronie fotografii potrawy. d: RGBA małej kopii, text: prostokąty słów w tej skali → [x0, y0, x1, y1] albo null. */
+export function findPhoto(d, w, h, text) {
+  const B = 6, W = Math.floor(w / B), H = Math.floor(h / B), on = new Uint8Array(W * H), col = new Float32Array(W * H);
+  for (let cy = 0; cy < H; cy++) for (let cx = 0; cx < W; cx++) {
+    let s = 0, s2 = 0, sat = 0, edge = 0;
+    for (let y = cy * B; y < cy * B + B; y++) for (let x = cx * B; x < cx * B + B; x++) {
+      const i = (y * w + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2], v = (r * 3 + g * 6 + b) / 10; s += v; s2 += v * v; sat += Math.max(r, g, b) - Math.min(r, g, b);
+      if (x + 1 < w) edge += Math.abs(v - (d[i + 4] * 3 + d[i + 5] * 6 + d[i + 6]) / 10);
+    }
+    const n = B * B, m = s / n, sd = Math.sqrt(Math.max(0, s2 / n - m * m)); sat /= n; edge /= n;
+    col[cy * W + cx] = sat; on[cy * W + cx] = sat > 38 && m > 28 && m < 225 && sd > 3.5 && edge > 1.2 ? 1 : 0;
+  }
+  // Wygładzenie: komórka należy do zdjęcia, gdy otacza ją większość podobnych
+  const soft = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { let n = 0, t = 0; for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) { const X = x + b, Y = y + a; if (X >= 0 && Y >= 0 && X < W && Y < H) { t++; n += on[Y * W + X]; } } soft[y * W + x] = n / t > 0.55 ? 1 : 0; }
+  for (const r of text) for (let y = Math.max(0, Math.floor(r.y0 / B)); y <= Math.min(H - 1, Math.floor(r.y1 / B)); y++) for (let x = Math.max(0, Math.floor(r.x0 / B)); x <= Math.min(W - 1, Math.floor(r.x1 / B)); x++) soft[y * W + x] = 0;
+  // Największy prostokąt w masce, z premią za soczysty kolor i zwykłe proporcje
+  const up = new Int32Array(W); let best = null, top = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) up[x] = soft[y * W + x] ? up[x] + 1 : 0;
+    for (let x = 0; x < W; x++) { let low = 1e9; for (let e = x; e < W && up[e]; e++) { low = Math.min(low, up[e]); const bw = e - x + 1, ratio = bw / low; const sc = bw * low * (ratio < 0.6 || ratio > 2.6 ? 0.5 : 1); if (sc > top) { top = sc; best = [x, y - low + 1, e + 1, y + 1]; } } }
+  }
+  if (!best || (best[2] - best[0]) * B < w * 0.17 || (best[3] - best[1]) * B < w * 0.1) return null;
+  const vals = []; for (let y = best[1]; y < best[3]; y++) for (let x = best[0]; x < best[2]; x++) vals.push(col[y * W + x]);
+  return med(vals) > 45 ? best.map(v => v * B) : null;
 }
