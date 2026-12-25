@@ -1,5 +1,5 @@
 /* Skład książki do druku: prawdziwy, wektorowy PDF z osadzonymi polskimi krojami. */
-import { parseIngredient, amount, portions, minutes, tidy } from './parse.js';
+import { parseIngredient, amount, portions, minutes, tidy, stepHead } from './parse.js';
 import { loadImage } from './read.js';
 import { motif, foodUri, HEX } from './food.js';
 
@@ -116,7 +116,11 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
     const R = column();
     font('Head', 'normal', 16); put('Przygotowanie', x2, R.room(5)); R.down(8 * k);
     const lh = 6 * k;
-    for (const [i, s] of r.steps.entries()) {
+    let i = -1, first = true;
+    for (const s of r.steps) {
+      const stage = stepHead(s);
+      if (stage) { if (!first) R.down(2 * k); font('Text', 'bold', 12.5); const t = wrap(stage, w2); R.room((t.length + 2) * lh); for (const l of t) { put(l, x2, R.room(lh)); R.down(lh); } R.down(1.5 * k); first = false; continue; }
+      i++; first = false;
       font('Text', 'normal', 12); const t = wrap(s, w2 - 11 * k);
       const at = R.room(Math.min(t.length, 3) * lh);
       doc.setFillColor(...rgb(HEX[['yolk', 'pink', 'lime', 'sky', 'tomato'][i % 5]])); doc.circle(x2 + 3.6 * k, at - 1.4 * k, 3.7 * k, 'F');
@@ -126,7 +130,7 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
       R.down(4 * k);
     }
     if (r.notes) {
-      font('Text', 'normal', 10, SOFT); const t = wrap(r.notes, w2 - 11 * k);
+      font('Text', 'normal', 10, SOFT); const t = r.notes.split('\n').filter(l => l.trim()).flatMap(l => wrap(l, w2 - 11 * k));
       R.down(1 * k); R.room(Math.min(t.length + 1, 4) * 5 * k);
       font('Text', 'bold', 10, SOFT); put('Notatki', x2 + 11 * k, R.room(5 * k)); R.down(5 * k); font('Text', 'normal', 10, SOFT);
       for (const l of t) { put(l, x2 + 11 * k, R.room(5 * k)); R.down(5 * k); }

@@ -1,4 +1,4 @@
-import { CATEGORIES, parseIngredient, amount, portions, minutes, stepIngredients, timers, fold, tidy } from './parse.js';
+import { CATEGORIES, parseIngredient, amount, portions, minutes, stepIngredients, timers, fold, tidy, stepHead } from './parse.js';
 import { food, motif, catFood, foods } from './food.js';
 import { MODELS, ReadError, photo, fromImages, fromLink, fromText, cleanUrl } from './read.js';
 
@@ -94,7 +94,10 @@ function ingRow(r, line, i) {
   const on = ticked[r.id]?.has(i);
   return `<button class="ing" data-act="tick" data-i="${i}" aria-pressed="${!!on}"><b data-q="${i}">${esc(amount(p, factorOf(r)))}</b><span>${typo(p.name)}</span></button>`;
 }
+/** Kroki bez nagłówków etapów; każdy pamięta, do którego etapu należy. */
+const plan = r => { let stage = ''; return r.steps.flatMap(s => { const h = stepHead(s); if (h) { stage = h; return []; } return [{ s, stage }]; }); };
 function recipe(r) {
+  const todo = plan(r);
   const base = r.servings, max = base ? Math.max(12, base * 3) : 4, val = scale[r.id] ?? (base || 1), [a, b] = scaleText(r), scalable = r.ing.some(l => parseIngredient(l).qty != null);
   view.className = 'recipe';
   view.innerHTML = `<header class="bar"><a class="round" href="#" data-act="home" aria-label="Wróć do listy">${icon(I.back)}</a><button class="round" data-act="menu" aria-label="Więcej">${icon(I.dots)}</button></header>
@@ -104,10 +107,10 @@ function recipe(r) {
       <button class="round" data-act="scale" data-d="-1" aria-label="Mniej">${icon('M6 12h12')}</button><button class="round" data-act="scale" data-d="1" aria-label="Więcej porcji">${icon(I.plus)}</button>
       <input id="range" type="range" min="${base ? 1 : .25}" max="${max}" step="${base ? 1 : .25}" value="${val}" aria-label="Liczba porcji" aria-valuetext="${a}" style="--p:${pct(val, base ? 1 : .25, max)}"></div>` : ''}
       <div class="ings">${r.ing.map((l, i) => ingRow(r, l, i)).join('')}</div></section>` : ''}
-    ${r.steps.length ? `<section><h2>Przygotowanie</h2><ol class="steps">${r.steps.map((s, i) => `<li><button data-act="cook" data-i="${i}"><i>${i + 1}</i><span>${typo(s)}</span></button></li>`).join('')}</ol></section>` : ''}
+    ${todo.length ? `<section><h2>Przygotowanie</h2><ol class="steps">${todo.map(({ s, stage }, i) => `<li>${stage && stage !== todo[i - 1]?.stage ? `<h3>${typo(stage)}</h3>` : ''}<button data-act="cook" data-i="${i}"><i class="${STEP_COLORS[i % STEP_COLORS.length]}">${i + 1}</i><span>${typo(s)}</span></button></li>`).join('')}</ol></section>` : ''}
     ${r.notes ? `<section><h2>Notatki</h2><p class="notes">${typo(r.notes)}</p></section>` : ''}
     ${r.url ? `<p class="src"><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Źródło: ${esc(new URL(r.url).hostname.replace(/^www\./, ''))}</a></p>` : ''}</div>`;
-  dock.innerHTML = r.steps.length ? `<button class="btn main" data-act="cook" data-i="0">${icon(I.flame)}Zacznij gotowanie</button>` : '';
+  dock.innerHTML = todo.length ? `<button class="btn main" data-act="cook" data-i="0">${icon(I.flame)}Zacznij gotowanie</button>` : '';
 }
 const pct = (v, min, max) => ((v - min) / (max - min) * 100).toFixed(1) + '%';
 function setScale(v) {
@@ -130,22 +133,22 @@ addEventListener('scroll', () => { if (last === '' && !location.hash) homeScroll
 addEventListener('hashchange', render);
 
 /* ---------- Gotowanie krok po kroku ---------- */
-let step = 0, cooking = null, wake = null;
+let step = 0, cooking = null, path = [], wake = null;
 async function keepAwake(on) {
   try { if (on) { wake ||= await navigator.wakeLock?.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } else { await wake?.release(); wake = null; } } catch { wake = null; }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cook.open) keepAwake(true); });
 const STEP_COLORS = ['yolk', 'pink', 'lime', 'sky', 'tomato'];
-function openCook(i) { cooking = current(); step = i; if (!cooking) return; drawCook(); if (!cook.open) cook.showModal(); keepAwake(true); }
+function openCook(i) { cooking = current(); step = i; if (!cooking) return; path = plan(cooking); drawCook(); if (!cook.open) cook.showModal(); keepAwake(true); }
 /** Ilustracja kroku: rozpoznany składnik albo motyw przepisu. */
 const stepFood = (used, r) => [['egg', /^jaj/], ['tomato', /pomidor|papryk/], ['broccoli', /broku|warzyw/], ['avocado', /awokad/], ['fish', /ryb|losos|dorsz/], ['pasta', /makaron|spaghetti/], ['fries', /ziemniak/], ['bread', /chleb|bulk/]].find(([, re]) => used.some(p => re.test(fold(p.name))))?.[0] || motif(r).k;
 function drawCook(dir = 0) {
-  const r = cooking, n = r.steps.length, s = r.steps[step], f = factorOf(r), used = stepIngredients(s, r.ing.map(parseIngredient));
+  const r = cooking, n = path.length, { s, stage } = path[step], f = factorOf(r), used = stepIngredients(s, r.ing.map(parseIngredient));
   const fixed = Math.abs(f - 1) > 0.001 && /\d\s*(?:g|dag|kg|ml|l|szkl|łyż|szt)/i.test(s);
   cook.className = STEP_COLORS[step % STEP_COLORS.length];
   cook.innerHTML = `<div class="cook"><header><button class="round" data-act="endcook" aria-label="Zamknij gotowanie">${icon(I.close)}</button><strong>${esc(r.title)}</strong></header>
-    <nav class="dots" aria-label="Kroki">${r.steps.map((_, i) => `<button data-act="goto" data-i="${i}" class="${i < step ? 'done' : ''}" ${i === step ? 'aria-current="step"' : ''} aria-label="Krok ${i + 1}"></button>`).join('')}</nav>
-    <div class="now ${dir > 0 ? 'fwd' : dir < 0 ? 'rev' : ''}" tabindex="-1"><div class="count"><span>Krok ${step + 1} z ${n}</span>${food(used.length ? stepFood(used, r) : motif(r).k)}</div><p class="say ${s.length > 260 ? 'long' : s.length > 130 ? 'mid' : ''}">${typo(s)}</p>
+    <nav class="dots" aria-label="Kroki">${path.map((_, i) => `<button data-act="goto" data-i="${i}" class="${i < step ? 'done' : ''}" ${i === step ? 'aria-current="step"' : ''} aria-label="Krok ${i + 1}"></button>`).join('')}</nav>
+    <div class="now ${dir > 0 ? 'fwd' : dir < 0 ? 'rev' : ''}" tabindex="-1"><div class="count"><span>Krok ${step + 1} z ${n}${stage ? `<small>${typo(stage)}</small>` : ''}</span>${food(used.length ? stepFood(used, r) : motif(r).k)}</div><p class="say ${s.length > 260 ? 'long' : s.length > 130 ? 'mid' : ''}">${typo(s)}</p>
       ${timers(s).map(t => `<button class="timer" data-act="timer" data-s="${t.sec}">${icon(I.clock)}Minutnik ${t.label}</button>`).join('')}
       ${used.length ? `<div class="need">${used.map(p => `<div><span>${esc(p.name)}</span><b>${esc(amount(p, f))}</b></div>`).join('')}</div>` : ''}
       ${fixed ? `<p class="warn">Tekst kroku podaje ilości z oryginału. Przeliczone na ${r.servings ? esc(portions(scale[r.id])) : times(f) + ' × przepis'} są na liście składników.</p>` : ''}</div>
@@ -156,7 +159,7 @@ function drawCook(dir = 0) {
 }
 function move(d) {
   const n = step + d;
-  if (n < 0) return; if (n >= cooking.steps.length) return cook.close();
+  if (n < 0) return; if (n >= path.length) return cook.close();
   step = n; drawCook(d); $('.now', cook).focus({ preventScroll: true });
 }
 cook.addEventListener('close', () => { keepAwake(false); clocks(); });
@@ -164,9 +167,9 @@ let touch = null;
 cook.addEventListener('touchstart', e => { touch = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, { passive: true });
 cook.addEventListener('touchend', e => {
   if (!touch) return; const dx = e.changedTouches[0].clientX - touch[0], dy = e.changedTouches[0].clientY - touch[1]; touch = null;
-  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.8 && !(dx < 0 && step === cooking.steps.length - 1)) move(dx < 0 ? 1 : -1);
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.8 && !(dx < 0 && step === path.length - 1)) move(dx < 0 ? 1 : -1);
 });
-document.addEventListener('keydown', e => { if (cook.open && !sheet.open && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !(e.key === 'ArrowRight' && step === cooking.steps.length - 1)) move(e.key === 'ArrowRight' ? 1 : -1); });
+document.addEventListener('keydown', e => { if (cook.open && !sheet.open && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !(e.key === 'ArrowRight' && step === path.length - 1)) move(e.key === 'ArrowRight' ? 1 : -1); });
 
 /* Minutniki: liczone od godziny końca, więc nie gubią czasu, gdy ekran zgaśnie. */
 let running = [], audio = null;
@@ -272,7 +275,7 @@ function editor(r = {}, fromScan) {
     <label class="f">Kategoria<select name="category">${CATEGORIES.map(c => `<option${c === (r.category || 'Dania główne') ? ' selected' : ''}>${c}</option>`).join('')}</select></label>
     <div class="two"><label class="f">Porcje<input name="servings" inputmode="numeric" value="${esc(r.servings)}" autocomplete="off"></label><label class="f">Czas (min)<input name="minutes" inputmode="numeric" value="${esc(r.minutes)}" autocomplete="off"></label></div>
     <label class="f">Składniki<small>Każdy w osobnym wierszu, zaczynając od ilości. Nagłówek części zakończ dwukropkiem.</small><textarea name="ing" rows="6" placeholder="Ciasto:&#10;250 g mąki&#10;1/2 łyżeczki soli">${esc((r.ing || []).join('\n'))}</textarea></label>
-    <div class="f">Kroki<div id="sfs">${(r.steps?.length ? r.steps : ['']).map(stepField).join('')}</div><button type="button" class="btn" data-act="addstep">${icon(I.plus)}Dodaj krok</button></div>
+    <div class="f">Kroki<small>Nazwę etapu wpisz osobno i zakończ dwukropkiem, np. „Domowy bulion:”.</small><div id="sfs">${(r.steps?.length ? r.steps : ['']).map(stepField).join('')}</div><button type="button" class="btn" data-act="addstep">${icon(I.plus)}Dodaj krok</button></div>
     <label class="f">Notatki<textarea name="notes" rows="2">${esc(r.notes)}</textarea></label></div></form>`;
   drawCover(); if (!full.open) full.showModal(); $$('textarea', full).forEach(grow); full.scrollTop = 0;
 }
