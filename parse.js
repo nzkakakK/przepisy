@@ -170,7 +170,7 @@ export function timers(step) {
 /* ---------- Zwykły tekst (OCR, wklejony przepis) ---------- */
 const HEADS = [
   ['ing', /^(?:lista\s+|potrzebne\s+|główne\s+)?(?:składnik|skladnik|co będzie potrzebne|potrzebujesz|ingredients)\p{L}*(?![\p{L}]).{0,40}$/iu],
-  ['steps', /^(?:sposób\s+(?:przygotowania|wykonania|przyrządzenia)|przygotowanie|przyrządzanie|wykonanie|jak\s+(?:przygotować|zrobić)|przepis krok po kroku|krok po kroku|instrukcj[ae]|kroki|etapy|instructions|directions|method|preparation)(?![\p{L}])[^.]{0,35}$/iu],
+  ['steps', /^(?:przyg\p{L}{3,}\s+krok|sposób\s+(?:przygotowania|wykonania|przyrządzenia)|przygotowanie|przyrządzanie|wykonanie|jak\s+(?:przygotować|zrobić)|przepis krok po kroku|krok po kroku|instrukcj[ae]|kroki|etapy|instructions|directions|method|preparation)(?![\p{L}])[^.]{0,35}$/iu],
   ['notes', /^(?:(?:dobre |praktyczne |cenne )?(?:wskazówk|porad|podpowied)\p{L}*|rady|notatk\p{L}*|uwag[ai]|tips?|warto wiedzieć|pro\s?tip|sekret\p{L}*|warianty|przechowywanie)(?![\p{L}])/iu],
   ['skip', /^(?:wartoś\p{L}+ odżywcz|informacje (?:żywieniow|odżywcz)|makroskładnik|kaloryczność|s?\s?macznego|(?:potrzebny |przydatny )?sprzęt|(?:potrzebne )?(?:przybory|narzędzia|akcesoria)|nutrition)/iu]
 ];
@@ -206,7 +206,7 @@ export function splitSteps(text) {
 }
 
 export function findServings(t) {
-  const m = t.match(/(?:porcj[aei]|porcji|osób|osoby)[^\S\n]*:?[^\S\n]*(\d{1,2})(?!\d)/iu) || t.match(/(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\s*(?:porcj|os[óo]b|servings)/iu) || t.match(/(?:serves|dla)\s+(\d{1,2})(?!\d)/iu);
+  const m = t.match(/(?:porcj[aei]|porcji|osób|osoby)[^\S\n]*:?[^\S\n]*(\d{1,2})(?!\d)(?![^\S\n]+\p{L}{1,2}(?!\p{L}))/iu) || t.match(/(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\s*(?:porcj|os[óo]b|servings)/iu) || t.match(/(?:serves|dla)\s+(\d{1,2})(?!\d)/iu);
   return m && +m[1] > 0 ? +m[1] : null;
 }
 export function findMinutes(t) {
@@ -224,11 +224,14 @@ const isStep = l => { const t = l.replace(BULLET, ''); if (/^\p{Ll}/u.test(t)) r
 function blocks(lines) {
   const out = []; let cur = { known: null, kindHint: null, sub: null, lines: [] };
   const open = (known, hint, sub) => { out.push(cur); cur = { known, kindHint: hint, sub, lines: [] }; };
-  const src = lines.map(l => l.replace(/^(\d{1,2})\s+\.\s*/, '$1. ').replace(/^\p{L}{0,2}[\])]\s+/u, '• ')).filter(l => !l || /\p{L}{3}/u.test(l) || /^\d+\s*\S/.test(l) || /^\p{L}{1,2}\)/u.test(l));
+  // Strzępy ozdobnego napisu „Przygotowanie krok po kroku”, które trafiły w środek tekstu
+  const scrap = l => /^(?:kroku?\s)?(?:\p{Ll}{0,8}wanie\s)?kr[oe]k\s\p{L}{1,2}(?:\s\p{L}{3,5})?$/u.test(l) && !/krok po kroku$/.test(l);
+  const src = lines.filter(l => !scrap(l)).map(l => l.replace(/^(\d{1,2})\s+\.\s*/, '$1. ').replace(/^\p{L}{0,2}[\])]\s+/u, '• ')).filter(l => !l || /\p{L}{3}/u.test(l) || /^\d+\s*\S/.test(l) || /^\p{L}{1,2}\)/u.test(l));
   src.forEach((l, i) => {
     if (!l) { cur.lines.push(''); return; }
     const h = heading(l.replace(BULLET, ''));
     if (h) { open(l, h[0], null); if (h[1]) cur.lines.push(h[1]); return; }
+    if (/^(?:Wersja|Wariant|Opcja) \d: \p{Lu}.{2,50}$/u.test(l)) return open(null, null, l.replace(/[^\p{L})]+$/u, ''));
     const t = l.replace(/^\d{1,2}\s+(?=\p{Lu})/u, '').replace(/^[^\p{L}\d]{1,3}\s+/u, '').replace(/^\p{L}{1,3}\.?\s+(?=\p{Lu}\p{Ll}{3})/u, '').replace(/[\s:|.]+$/, '');
     const next = src.slice(i + 1).filter(Boolean).slice(0, 5), n1 = next[0];
     if (n1 && !BULLET.test(l) && !STEPNO.test(l) && /^\p{Lu}/u.test(t) && t.length <= 50 && !/[.,;!?]$/.test(t) && parseIngredient(t).qty == null) {
@@ -255,7 +258,7 @@ function blocks(lines) {
     return e > 0 ? [{ ...b, lines: ls.slice(0, e) }, { known: null, kindHint: null, sub: null, lines: ls.slice(e) }] : [b];
   });
   const first = cut.findIndex(b => b.kindHint === 'ing' || b.kindHint === 'steps');
-  cut.slice(0, Math.max(0, first)).forEach(b => { if (!b.kindHint && b.lines.filter(isIng).length < 2) { b.kindHint = 'pre'; if (b.sub) b.lines.unshift(b.sub); b.sub = null; } });
+  cut.slice(0, Math.max(0, first)).forEach(b => { if (!b.kindHint && b.lines.filter(isIng).length < 2 && b.lines.filter(l => STEPNO.test(l)).length < 2) { b.kindHint = 'pre'; if (b.sub) b.lines.unshift(b.sub); b.sub = null; } });
   let prev = 'pre';
   for (const b of cut) {
     const ls = b.lines.filter(Boolean), n = ls.length || 1, ing = ls.filter(isIng).length, st = ls.filter(isStep).length, num = ls.filter(l => STEPNO.test(l)).length;
@@ -273,9 +276,11 @@ function blocks(lines) {
 function fixQty(l) {
   l = l.replace(/^[^\s\d]{0,3}[\]\[}{]\s*/, '').replace(/^[+*•»«.,~-]{1,2}\s+(?=\S)/, '').replace(/^(\d+)[\])|](?=\p{Ll})/u, '$1 ');
   l = l.replace(/^[TIl](?=łyż|liść|szkl|duż|pusz|ząb)/u, '1 ').replace(/^(\d+[.,]\d)\s?[1lI|]\s+(?=(?:wody|bulion|mlek|wina|rosoł|sok|śmietan|piwa|oleju)\p{L}*)/u, '$1 l ')
-    .replace(/^(\d+)\s?(kg|ml|dag)(?=\p{L}{4})/u, '$1 $2 ').replace(/^(\d+)(?=\p{Ll}{3})/u, '$1 ').replace(/([.,]\d)1\)/g, '$1 l)');
+    .replace(/^(\d+)\s?(kg|ml|dag)(?=\p{L}{4})/u, '$1 $2 ').replace(/^(\d+(?:[-–]\d+)?)(g|kg|ml|dag)(?=\s)/u, '$1 $2').replace(/^(\d+)(?=\p{Ll}{3})/u, '$1 ').replace(/([.,]\d)[10]\)/g, '$1 l)').replace(/^(\d+[.,]\d+)\s+(?=(?:wody|bulionu|mleka|wina|rosołu|piwa|soku)(?!\p{L}))/u, '$1 l ').replace(/^[TIl|]\s?(kg|ml|dag)\s?(?=\p{L}{4})/u, '1 $1 ').replace(/^([\d½¼¾%].*\p{L}{3}) \d$/u, '$1');
   l = l.replace(/(\p{L}) % (?=\p{Ll}{3})/u, '$1 ½ ');
   if (/^%\s+\p{Ll}{3}/u.test(l)) return ['½' + l.slice(1), true];
+  if (/^1\s(?:łyżeczki|łyżki|szklanki)\s/u.test(l)) return ['½' + l.slice(1), true];
+  l = l.replace(/^(\d)\.\s?(?=\d\s?(?:l|kg)\s)/u, '$1,').replace(/^(\d)\.\s(?=(?:łyż|szkl|ząb|kg|g|ml))/u, '$1 ').replace(/^\p{L}\s+(?=(?:szklanka|łyżka|łyżeczka|puszka)\s)/u, '1 ');
   const span = l.match(/^(?:\S{0,2}[%:]|[‘'’]?\d?%|V\S?|[4-9])\s?[-–—]\s?1\s+(?=łyżeczki|łyżki|szklanki)/u);
   if (span) return ['½-1 ' + l.slice(span[0].length), true];
   l = l.replace(/^[a-zA-Z©®][«»*•.,]?\s+(?=[\d½¼¾\]|])/u, '').replace(/^[\]|]\s+(?=\p{Ll})/u, '1 ');
@@ -299,8 +304,8 @@ function cookTime(t) {
 }
 
 export function parseText(text, wrapped = false) {
-  const lines = text.replace(/\r/g, '').replace(/(\d{2,3})\s*[%*"'°]{1,2}\s*C(?!\p{L})/gu, '$1°C').replace(/(?<!\d)([12]\d0) ?C(?!\p{L})/gu, '$1°C').replace(/(?<!\p{L})([Ww])iej(?!\p{L})/gu, '$1lej').replace(/([źćń])i(?!\p{L})/gu, '$1 i').replace(/(?<!\p{L})ilekko(?: lekko)?/gu, 'i lekko').replace(/(\d) ?[I|](?=[\s)])/g, '$1 l').replace(/[|¦]/g, ' ').split('\n')
-    .map(l => l.replace(/^#{1,6}\s*|\*\*|__/g, '').replace(/\s+/g, ' ').trim().replace(/^[lI]\.\s+(?=\p{Lu})/u, '1. '));
+  const lines = text.replace(/\r/g, '').replace(/(\d{2,3})\s*[%*"'°]{1,2}\s*C(?!\p{L})/gu, '$1°C').replace(/(?<!\d)([12]\d0) ?C(?!\p{L})/gu, '$1°C').replace(/(?<!\p{L})([Ww])iej(?!\p{L})/gu, '$1lej').replace(/(?<=\p{L}ce)dż(?=i?(?!\p{L}))/gu, 'dź').replace(/(?<!\p{L})([Nn]a)(?=wierzchu(?!\p{L}))/gu, '$1 ').replace(/([źćń])i(?!\p{L})/gu, '$1 i').replace(/(\p{L}{3}u)ł\)/gu, '$1!)').replace(/(?<!\p{L})ilekko(?: lekko)?/gu, 'i lekko').replace(/(\d) ?[I|](?=[\s)])/g, '$1 l').replace(/[|¦]/g, ' ').split('\n')
+    .map(l => l.replace(/^#{1,6}\s*|\*\*|__/g, '').replace(/\s+/g, ' ').trim().replace(/^[lI]\.\s+(?=\p{Lu})/u, '1. ').replace(/(?<!\p{L})(\p{L}+) \1(?!\p{L})/gu, '$1').replace(/\(o\p{L}{1,3}ionalnie\)/gu, '(opcjonalnie)').replace(/Gruy.re(?!\p{L})/gu, 'Gruyère').replace(/^(?:[^\p{L}\d]{1,3}\s*)+(?=\d{1,2}\.\s\p{Lu})/u, '').replace(/^(?:•\s+)?[\p{L}\d][\d.]?\s?\.?\s+(?=\d{1,2}\.\s\p{Lu})/u, '').replace(/^(Wersja|Wariant|Opcja) (\d)[.;]? (?=\p{Lu})/u, '$1 $2: ').replace(/(\p{Ll}) % (?=(?!łyż|szkl)\p{Ll}+\.?$)/gu, '$1 '));
   const box = { pre: [], ing: [], steps: [], notes: [], skip: [] };
   for (const b of blocks(lines)) {
     const to = box[b.kind];
@@ -321,7 +326,7 @@ export function parseText(text, wrapped = false) {
   const ing = [], doubt = [];
   src.forEach((raw, i) => {
     if (!/\p{L}{2}/u.test(raw)) return;
-    if (/^\d{1,2}\.\s+\p{Lu}[^\d]{2,40}$/u.test(raw) && src.slice(i + 1).find(Boolean) && !src[i - 1]) raw = raw.replace(/^\d+\.\s+/, '') + ':';
+    if (/^\d{1,2}\.\s+\p{Lu}[^\d]{2,40}$/u.test(raw) && src.slice(i + 1).find(Boolean) && (!src[i - 1] || /^\d\.\s\p{Lu}\p{Ll}+$/u.test(raw))) raw = raw.replace(/^\d+\.\s+/, '') + ':';
     if (/:$/.test(raw)) raw = raw.replace(/^[^\s\p{Ll}]{1,3}\s+(?=\p{Lu}\p{Ll}{2})/u, '');
     const bullet = BULLET.test(raw), [l, odd] = fixQty(raw.replace(BULLET, '')), prev = ing.at(-1), p = parseIngredient(l);
     const cont = prev && /^\(/.test(l) && !/:$/.test(prev) || wrapped && prev && !bullet && !p.head && p.qty == null && !/^(?:sól|pieprz|woda|olej|oliwa|przyprawy|zioła|natka|koperek|szczypiorek|bazylia|parmezan|ser)(?![\p{L}])/iu.test(l) && !/:$/.test(prev) && !/^\p{Lu}/u.test(l) && (marked || (spaced && src[i - 1]) || /(?:^|\s)(?:do|z|ze|w|na|i|lub|albo|oraz|od|po|bez|np\.)$|[,(]$/iu.test(prev)
@@ -350,7 +355,7 @@ export function parseText(text, wrapped = false) {
     const numbered = steps.filter(l => STEPNO.test(l)).length >= 2;
     for (const l of steps) {
       if (!l) { fresh = true; continue; }
-      const p = ps.at(-1), wrap = p && !/[.!?:]$/.test(p) && /^[\p{Ll}(]/u.test(l), start = STEPNO.test(l) || BULLET.test(l) || (!numbered && fresh && !wrap), t = l.replace(STEPNO, '').replace(BULLET, '').replace(/^[.,]\s+/, '');
+      const p = ps.at(-1), wrap = p && !/[.!?:]$/.test(p) && /^[\p{Ll}(]/u.test(l), start = STEPNO.test(l) || BULLET.test(l) || (!numbered && fresh && !wrap), t = l.replace(STEPNO, '').replace(BULLET, '').replace(STEPNO, '').replace(/^[.,]\s+/, '');
       const lost = numbered && p && p.length >= 45 && !/[.!?:,;]$/.test(p) && /^\p{Lu}(?:\p{Ll}|\s)/u.test(t); // zgubiony numer kroku
       if (start || lost || p == null) { const m = l.match(STEPNO); nos.push(m ? +(m[1] || m[2]) : null); ps.push(t); }
       else if (/\p{L}-$/u.test(p)) ps[ps.length - 1] = p.slice(0, -1) + t;
@@ -360,7 +365,7 @@ export function parseText(text, wrapped = false) {
     // Kroki w siatce czytane kolumnami: numery ustawiają je z powrotem w kolejności
     if (nos.length > 2 && nos.every(Boolean) && new Set(nos).size === nos.length) ps = ps.map((t, i) => [nos[i], t]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
     for (let i = 0; i < ps.length - 1; i++) if (ps[i].length < 45 && !numbered && !/[.!?]$/.test(ps[i]) && /^\p{Lu}/u.test(ps[i + 1])) ps.splice(i, 2, ps[i].replace(/[:,]$/, '') + '. ' + ps[i + 1]);
-    const good = ps.map(l => l.replace(/([.!?])\s+(?!\S*\p{L}{2})\S{1,4}$/u, '$1')).filter(l => /\p{L}{3}/u.test(l)).flatMap(p => p.length > 400 ? splitSteps(p) : [p]);
+    const good = ps.map(l => l.replace(/^\d\s+(?=\p{Lu}\p{Ll}{2})/u, '').replace(/([.!?])\s+(?!\S*\p{L}{2})\S{1,4}$/u, '$1')).filter(l => /\p{L}{3}/u.test(l)).flatMap(p => p.length > 400 ? splitSteps(p) : [p]);
     return name && good.length ? [name, ...good] : good;
   });
   const head = box.pre.join('\n');

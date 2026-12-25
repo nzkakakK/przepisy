@@ -17,6 +17,9 @@ const I = {
   check: 'M5 12.500l4.5 4.500L19 7.5', trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', up: 'M12 15V4M8 8l4-4 4 4M5 13v7h14v-7', flame: 'M12 3c1 4 5 5.5 5 10.500a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 1.7 2C11 9 10.5 6 12 3z'
 };
 
+/** Numer zgodny z CACHE w sw.js. */
+const VERSION = 5;
+
 /* ---------- Dane (IndexedDB tego urządzenia) ---------- */
 let recipes = [];
 const dbp = new Promise((ok, no) => {
@@ -181,7 +184,7 @@ function move(d) {
 cook.addEventListener('close', () => {
   keepAwake(false); bars(); if (current()) { tabs[current().id] = 'steps'; render(); }
   const el = $('.here', view); if (el) el.scrollIntoView({ block: 'center' }); else if (current()) scrollTo(0, 0);
-  clocks();
+  clocks(); update();
 });
 /** Kolor paska stanu telefonu taki jak ekran pod nim. */
 function bars(c) { document.body.style.background = c || ''; for (const m of $$('meta[name=theme-color]')) m.content = c || '#ffd95a'; }
@@ -218,7 +221,7 @@ setInterval(() => running.length && clocks(), 500);
 
 /* ---------- Arkusz, komunikaty ---------- */
 function openSheet(title, body) {
-  sheet.innerHTML = `<header><h2>${esc(title)}</h2><button class="round" data-act="closesheet" aria-label="Zamknij">${icon(I.close)}</button></header>${body}`;
+  sheet.innerHTML = `<header><h2 tabindex="-1">${esc(title)}</h2><button class="round" data-act="closesheet" aria-label="Zamknij">${icon(I.close)}</button></header>${body}`;
   if (!sheet.open) sheet.showModal(); sheet.scrollTop = 0;
 }
 sheet.addEventListener('click', e => { if (e.target === sheet && !busy) sheet.close(); });
@@ -226,6 +229,7 @@ sheet.addEventListener('cancel', e => { if (busy) e.preventDefault(); });
 let toastT, undo = null;
 function toast(msg, onUndo) {
   undo = onUndo || null;
+  ([sheet, full, cook].find(d => d.open) || document.body).append(toastEl); // poza otwartym oknem przyciski są martwe
   toastEl.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button data-act="undo">Cofnij</button>' : ''}`;
   if (toastEl.showPopover) { if (toastEl.matches(':popover-open')) toastEl.hidePopover(); toastEl.showPopover(); } // ponad oknami dialogowymi
   toastEl.classList.add('on'); clearTimeout(toastT);
@@ -284,39 +288,88 @@ pick.addEventListener('change', async () => {
 });
 
 /* ---------- Formularz ---------- */
+/** Nowa wersja już pobrana: odświeża ekran, gdy niczego to nie przerwie. */
+let stale = false;
+function update() { if (stale && !busy && !running.length && !full.open && !cook.open && !sheet.open) { stale = false; location.reload(); } }
+sheet.addEventListener('close', () => update());
 let draft = null, dirty = false, scanUrls = [];
-const stepField = (s = '') => `<div class="sf"><textarea name="step" rows="2" aria-label="Krok">${esc(s)}</textarea><button type="button" class="round" data-act="delstep" aria-label="Usuń krok">${icon(I.close)}</button></div>`;
+const formTab = { v: 'ing' };
+/** „100 g selera” → ['100 g', 'selera'], z zachowaniem oryginalnego zapisu. */
+function halves(l) {
+  const p = parseIngredient(l); if (p.qty == null) return ['', l];
+  return l.endsWith(p.name) && l.length > p.name.length ? [l.slice(0, -p.name.length).trim(), p.name] : [amount(p).replace(/\u00a0/g, ' '), p.name];
+}
 function editor(r = {}, fromScan) {
-  draft = { ...r }; dirty = !!fromScan;
+  draft = { ...r, ing: [...(r.ing || [])], steps: [...(r.steps || [])], doubt: new Set(r.doubt), scan: !!fromScan }; dirty = !!fromScan; formTab.v = 'ing';
   scanUrls.forEach(URL.revokeObjectURL); scanUrls = (r.scans || []).map(f => URL.createObjectURL(f));
-  full.innerHTML = `<form data-form="recipe" novalidate><header class="fbar"><button type="button" class="ln" data-act="cancel">Anuluj</button><strong>${r.id ? 'Edycja' : 'Nowy przepis'}</strong><button class="ln b">Zapisz</button></header>
-    <div class="fbody">${fromScan ? `<p class="note">Sprawdź, czy wszystko się zgadza, i popraw, co trzeba.${r.doubt?.length ? `<br><strong>Niepewne ilości:</strong> ${r.doubt.map(esc).join(', ')}` : ''}</p>` : ''}
-    ${scanUrls.length ? `<details class="scans"><summary>Pokaż źródło</summary>${scanUrls.map(u => `<img src="${u}" alt="Zdjęcie źródłowe">`).join('')}</details>` : ''}
-    <div id="cover"></div>
-    <label class="f">Nazwa<input name="title" value="${esc(r.title)}" maxlength="160" autocomplete="off"></label>
-    <label class="f">Kategoria<select name="category">${CATEGORIES.map(c => `<option${c === (r.category || 'Dania główne') ? ' selected' : ''}>${c}</option>`).join('')}</select></label>
-    <div class="two"><label class="f">Porcje<input name="servings" inputmode="numeric" value="${esc(r.servings)}" autocomplete="off"></label><label class="f">Czas (min)<input name="minutes" inputmode="numeric" value="${esc(r.minutes)}" autocomplete="off"></label></div>
-    <label class="f">Składniki<small>Każdy w osobnym wierszu, zaczynając od ilości. Nagłówek części zakończ dwukropkiem.</small><textarea name="ing" rows="6" placeholder="Ciasto:&#10;250 g mąki&#10;1/2 łyżeczki soli">${esc((r.ing || []).join('\n'))}</textarea></label>
-    <div class="f">Kroki<small>Nazwę etapu wpisz osobno i zakończ dwukropkiem, np. „Domowy bulion:”.</small><div id="sfs">${(r.steps?.length ? r.steps : ['']).map(stepField).join('')}</div><button type="button" class="btn" data-act="addstep">${icon(I.plus)}Dodaj krok</button></div>
-    <label class="f">Notatki<textarea name="notes" rows="2">${esc(r.notes)}</textarea></label></div></form>`;
-  drawCover(); if (!full.open) full.showModal(); $$('textarea', full).forEach(grow); full.scrollTop = 0;
+  const field = (n, label, i, v) => `<label class="tile2">${icon(i)}<span>${label}</span><input name="${n}" inputmode="numeric" maxlength="5" value="${esc(v)}" placeholder="–" autocomplete="off"></label>`;
+  full.innerHTML = `<form data-form="recipe" novalidate><header class="fbar"><button type="button" class="round wide" data-act="cancel">${icon(I.close)}Anuluj</button><strong tabindex="-1" autofocus>${r.id ? 'Edycja' : 'Nowy przepis'}</strong><button class="b">Zapisz</button></header>
+    <div class="fbody"><div id="check"></div><div id="cover"></div>
+    <label class="f name">Nazwa<textarea name="title" rows="1" maxlength="160" placeholder="Np. Zupa pomidorowa">${esc(r.title)}</textarea></label>
+    <div class="tiles">${field('servings', 'Porcje', I.people, r.servings)}${field('minutes', 'Minuty', I.clock, r.minutes)}<label class="tile2 kind">${icon(I.book)}<span>Kategoria</span><select name="category">${CATEGORIES.map(c => `<option${c === (r.category || 'Dania główne') ? ' selected' : ''}>${c}</option>`).join('')}</select></label></div>
+    <nav class="tabs" role="tablist">${[['ing', 'Składniki'], ['steps', 'Kroki'], ['notes', 'Notatki']].map(([k, n]) => `<button type="button" role="tab" data-act="formtab" data-v="${k}">${n}</button>`).join('')}</nav>
+    <section data-form-tab="ing"></section><section data-form-tab="steps"></section>
+    <section data-form-tab="notes"><label class="f">Notatki<textarea name="notes" rows="5" placeholder="Wskazówki, zamienniki, uwagi">${esc(r.notes)}</textarea></label></section></div></form>`;
+  drawCover(); drawForm(); if (!full.open) full.showModal(); $$('textarea', full).forEach(grow); full.scrollTop = 0; $('.fbar strong', full).focus({ preventScroll: true }); bars(getComputedStyle(full).backgroundColor);
+}
+/** Listy w formularzu wyglądają jak gotowy przepis; dotknięcie wiersza otwiera jego poprawianie. */
+function drawForm() {
+  const pen = icon(I.pen), item = (k, i, cls, inner) => `<button type="button" class="${cls}" data-act="item" data-k="${k}" data-i="${i}">${inner}${pen}</button>`;
+  const add = (k, a, b) => `<div class="two adds"><button type="button" class="btn" data-act="additem" data-k="${k}">${icon(I.plus)}${a}</button><button type="button" class="btn" data-act="additem" data-k="${k}" data-head="1">${icon(I.plus)}${b}</button></div>`;
+  $('[data-form-tab=ing]', full).innerHTML = `${draft.ing.length ? `<p class="hint top">Dotknij wiersza, aby go poprawić.</p>` : ''}<div class="erows">${draft.ing.map((l, i) => {
+    const p = parseIngredient(l); if (p.head) return item('ing', i, 'erow head', `<strong>${esc(p.head)}</strong>`);
+    return item('ing', i, 'erow' + (draft.doubt.has(l) ? ' odd' : ''), `<b>${esc(amount(p))}</b><span>${typo(p.name)}${draft.doubt.has(l) ? '<small>Sprawdź ilość</small>' : ''}</span>`);
+  }).join('')}</div>${add('ing', 'Składnik', 'Część')}`;
+  let n = 0;
+  $('[data-form-tab=steps]', full).innerHTML = `${draft.steps.length ? `<p class="hint top">Dotknij kroku, aby go poprawić.</p>` : ''}<div class="erows">${draft.steps.map((s, i) => { const h = stepHead(s); return h ? item('steps', i, 'erow head', `<strong>${esc(h)}</strong>`) : item('steps', i, 'erow step', `<i class="${STEP_COLORS[n % STEP_COLORS.length]}">${++n}</i><span>${typo(s)}</span>`); }).join('')}</div>${add('steps', 'Krok', 'Etap')}`;
+  for (const x of $$('[data-form-tab]', full)) x.hidden = x.dataset.formTab !== formTab.v;
+  for (const b of $$('.tabs button', full)) b.setAttribute('aria-selected', b.dataset.v === formTab.v);
+  drawCheck();
+}
+function drawCheck() {
+  const box = $('#check', full); if (!draft.scan) return;
+  const odd = draft.ing.map((l, i) => [l, i]).filter(([l]) => draft.doubt.has(l)), todo = [
+    ...(full.querySelector('[name=servings]').value ? [] : [`<button type="button" data-act="fillservings">${icon(I.people)}<span>Wpisz liczbę porcji</span>${icon(I.next)}</button>`]),
+    ...odd.map(([l, i]) => `<button type="button" data-act="item" data-k="ing" data-i="${i}">${icon(I.pen)}<span>${esc(l)}</span>${icon(I.next)}</button>`)];
+  box.innerHTML = `<div class="check">${todo.length ? `<strong>Do sprawdzenia: ${todo.length}</strong>${todo.join('')}` : `<strong>${icon(I.check)}Odczytane</strong><p>Przejrzyj przepis i naciśnij Zapisz.</p>`}${scanUrls.length ? `<button type="button" class="src2" data-act="showscan">${icon(I.camera)}<span>Porównaj ze zdjęciem</span>${icon(I.next)}</button>` : ''}</div>`;
+}
+let editing = null;
+function itemSheet(k, i, head, fresh) {
+  const list = draft[k], l = fresh ? '' : list[i], ing = k === 'ing'; editing = { k, i, head, fresh };
+  const h = head ? 'Nazwa ' + (ing ? 'części' : 'etapu') : '', [q, n] = ing && !head ? halves(l) : [];
+  const body = head ? `<label class="f">${h}<input name="v" value="${esc(l.replace(/:$/, ''))}" maxlength="70" autocomplete="off" placeholder="${ing ? 'Np. Ciasto' : 'Np. Domowy bulion'}"></label>`
+    : ing ? `<div class="qn"><label class="f">Ilość<input name="q" value="${esc(q)}" autocomplete="off" autocapitalize="off" placeholder="200 g"></label><label class="f">Składnik<input name="v" value="${esc(n)}" autocomplete="off" autocapitalize="off" placeholder="mąki"></label></div>
+      <div class="chips quick" aria-label="Wstaw do ilości">${['½', '¼', '¾', 'g', 'kg', 'ml', 'l', 'łyżka', 'łyżeczka', 'szklanka'].map(u => `<button type="button" class="chip" data-act="unit" data-v="${u}">${u}</button>`).join('')}</div>`
+    : `<label class="f">Treść kroku<textarea name="v" rows="4">${esc(l)}</textarea></label>`;
+  openSheet(fresh ? (head ? (ing ? 'Nowa część' : 'Nowy etap') : ing ? 'Nowy składnik' : 'Nowy krok') : head ? h : ing ? 'Składnik' : 'Krok', `<form data-form="item" novalidate>${body}
+    <button class="btn main">Gotowe</button>${fresh ? (head ? '' : '<button type="button" class="btn" data-act="another">Dodaj i wpisz następny</button>')
+    : `<div class="three"><button type="button" class="btn" data-act="moveitem" data-d="-1" ${i ? '' : 'disabled'}>Wyżej</button><button type="button" class="btn" data-act="moveitem" data-d="1" ${i < list.length - 1 ? '' : 'disabled'}>Niżej</button><button type="button" class="btn danger" data-act="dropitem">Usuń</button></div>`}</form>`);
+  $$('textarea', sheet).forEach(grow); if (fresh) $('input, textarea', sheet).focus(); else $('h2', sheet).focus();
+}
+/** Zapisuje w szkicu to, co wpisano w okienku. Zwraca false, gdy jest puste. */
+function keepItem() {
+  const f = $('form', sheet), v = f.elements.v.value.replace(/\s+/g, ' ').trim(), { k, i, head, fresh } = editing; if (!v) return false;
+  const t = head ? v.replace(/:+$/, '') + ':' : [f.elements.q?.value.trim(), v].filter(Boolean).join(' ');
+  if (fresh) { editing.i = draft[k].push(t) - 1; editing.fresh = false; } else { draft.doubt.delete(draft[k][i]); draft[k][i] = t; }
+  dirty = true; drawForm(); return true;
 }
 function drawCover() {
-  $('#cover').innerHTML = draft.photo ? `<img src="${draft.photo}" alt="Zdjęcie potrawy"><div class="two"><button type="button" class="btn" data-act="cover">Zmień zdjęcie</button><button type="button" class="btn" data-act="nocover">Usuń zdjęcie</button></div>`
+  $('#cover').innerHTML = draft.photo ? `<img src="${draft.photo}" alt="Zdjęcie potrawy"><div><button type="button" class="round" data-act="cover" aria-label="Zmień zdjęcie">${icon(I.camera)}</button><button type="button" class="round" data-act="nocover" aria-label="Usuń zdjęcie">${icon(I.trash)}</button></div>`
     : `<button type="button" class="btn" data-act="cover">${icon(I.camera)}Dodaj zdjęcie potrawy</button>`;
 }
 const grow = t => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; };
-full.addEventListener('input', e => { dirty = true; if (e.target.matches('textarea')) grow(e.target); });
+full.addEventListener('input', e => { dirty = true; if (e.target.matches('textarea')) grow(e.target); if (e.target.name === 'servings') drawCheck(); });
+sheet.addEventListener('input', e => { if (e.target.matches('textarea')) grow(e.target); });
+full.addEventListener('close', () => { bars(); update(); });
 full.addEventListener('cancel', e => { e.preventDefault(); cancelEdit(); });
 function cancelEdit() {
   if (!dirty) return full.close();
   openSheet('Porzucić zmiany?', `<button class="btn danger" data-act="discard">Porzuć</button><button class="btn" data-act="closesheet">Wróć do edycji</button>`);
 }
 async function submitRecipe(form) {
-  const d = new FormData(form), title = d.get('title').trim();
+  const d = new FormData(form), title = d.get('title').replace(/\s+/g, ' ').trim();
   if (!title) { toast('Wpisz nazwę przepisu.'); return form.elements.title.focus(); }
-  const lines = s => s.split('\n').map(x => x.trim()).filter(Boolean);
-  const r = clean({ ...draft, id: draft.id || uid(), title, category: d.get('category'), servings: parseInt(d.get('servings')), minutes: parseInt(d.get('minutes')), ing: lines(d.get('ing')), steps: d.getAll('step'), notes: d.get('notes') });
+  const r = clean({ ...draft, id: draft.id || uid(), title, category: d.get('category'), servings: parseInt(d.get('servings')), minutes: parseInt(d.get('minutes')), notes: d.get('notes') });
   if (!r.ing.length && !r.steps.length) return toast('Dodaj składniki albo kroki.');
   try { await save(r); } catch { return toast('Nie udało się zapisać. Sprawdź wolne miejsce w telefonie.'); }
   delete scale[r.id]; delete ticked[r.id]; full.close();
@@ -360,7 +413,7 @@ function settingsSheet() {
     : `<form data-form="key"><label class="f">Klucz API<input name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" required></label><button class="btn main">Włącz</button></form>
       <p class="hint">Klucz utworzysz na <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">platform.claude.com</a>. To osobne, płatne konto, niezależne od abonamentu Claude. Ustaw tam limit wydatków. Klucz zostaje w tym telefonie. Zdjęcia i teksty trafiają do Anthropic tylko przy odczycie.</p>`}
     <h3>Kopia zapasowa</h3><p class="soft">Przepisy są tylko w tym telefonie. Usunięcie aplikacji je kasuje.</p>
-    <div class="two"><button class="btn" data-act="export" ${recipes.length ? '' : 'disabled'}>Zapisz kopię</button><button class="btn" data-act="import">Wczytaj kopię</button></div>`);
+    <div class="two"><button class="btn" data-act="export" ${recipes.length ? '' : 'disabled'}>Zapisz kopię</button><button class="btn" data-act="import">Wczytaj kopię</button></div><p class="hint">Wersja aplikacji: ${VERSION}</p>`);
 }
 function importBackup() {
   const i = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
@@ -400,8 +453,18 @@ const acts = {
   },
   undo: () => { const u = undo; toastEl.classList.remove('on'); toastEl.hidePopover?.(); u?.(); },
   cancel: cancelEdit, discard: () => { sheet.close(); full.close(); },
-  addstep: () => { $('#sfs').insertAdjacentHTML('beforeend', stepField()); $('#sfs').lastElementChild.firstElementChild.focus(); },
-  delstep: b => { b.parentElement.remove(); dirty = true; if (!$('#sfs').children.length) $('#sfs').innerHTML = stepField(); },
+  formtab: b => {
+    formTab.v = b.dataset.v; drawForm(); $$('textarea', full).forEach(grow);
+    const t = $('.tabs', full).getBoundingClientRect(), top = $(`[data-form-tab=${formTab.v}]`, full).getBoundingClientRect().top; if (top < t.bottom) full.scrollBy(0, top - t.bottom - 14);
+  },
+  item: b => { const k = b.dataset.k, i = +b.dataset.i, l = draft[k][i]; itemSheet(k, i, k === 'ing' ? !!parseIngredient(l).head : !!stepHead(l)); },
+  additem: b => itemSheet(b.dataset.k, draft[b.dataset.k].length, !!b.dataset.head, true),
+  another: () => { const { k } = editing; keepItem() ? itemSheet(k, draft[k].length, false, true) : toast('Najpierw coś wpisz.'); },
+  moveitem: b => { if (!keepItem()) return; const { k, i, head } = editing, a = draft[k], j = i + +b.dataset.d; [a[i], a[j]] = [a[j], a[i]]; drawForm(); itemSheet(k, j, head); },
+  dropitem: () => { const { k, i } = editing, [l] = draft[k].splice(i, 1); dirty = true; sheet.close(); drawForm(); toast('Usunięto.', () => { draft[k].splice(i, 0, l); drawForm(); }); },
+  unit: b => { const q = $('[name=q]', sheet), v = b.dataset.v, s = q.value.trim(); q.value = /^[½¼¾]$/.test(v) ? (/^\d+$/.test(s) ? s + v : v + s.replace(/^[\d.,½¼¾\s]+/, ' ')) : (s.match(/^[\d.,½¼¾\s–-]+/)?.[0].trim() || '1') + ' ' + v; },
+  fillservings: () => $('[name=servings]', full).focus(),
+  showscan: () => openSheet('Twoje zdjęcie', `<div class="scans">${scanUrls.map(u => `<img src="${u}" alt="Zdjęcie źródłowe">`).join('')}</div>`),
   sharepdf: () => share(pdf), delkey: () => { setting('klucz', ''); settingsSheet(); toast('Klucz usunięty z telefonu.'); },
   export: async () => { const d = new Date().toLocaleDateString('sv'); if (await share(new File([JSON.stringify({ app: 'przepisy', recipes })], `przepisy-${d}.json`, { type: 'application/json' }))) sheet.close(); }
 };
@@ -419,7 +482,7 @@ document.addEventListener('input', e => {
 document.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, d = new FormData(f);
   ({
-    recipe: () => submitRecipe(f),
+    recipe: () => submitRecipe(f), item: () => { if (keepItem()) sheet.close(); else toast('Wpisz treść albo usuń ten wiersz.'); },
     link: () => { const raw = d.get('url'), u = cleanUrl(raw); u ? read(p => fromLink(u, ai(), p), m => linkSheet(u, m)) : linkSheet(raw, 'To nie wygląda na adres strony.'); },
     paste: () => { const t = d.get('text'); read(p => fromText(t, ai(), p), m => pasteSheet(t, m)); },
     key: () => { const k = d.get('key').trim(); if (!/^sk-ant-[\w-]{20,}$/.test(k)) return toast('Klucz powinien zaczynać się od sk-ant-.'); setting('klucz', k); settingsSheet(); toast('Odczyt przez Claude włączony.'); },
@@ -433,4 +496,8 @@ document.addEventListener('submit', e => {
 /* ---------- Start ---------- */
 try { recipes = await store('readonly', s => s.getAll()); byDate(); } catch { toast('Pamięć przeglądarki jest zablokowana, więc przepisy się nie zapiszą.'); }
 render();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  const had = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { stale = true; update(); } });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => document.addEventListener('visibilitychange', () => { if (!document.hidden) { reg.update().catch(() => {}); update(); } })).catch(() => {});
+}

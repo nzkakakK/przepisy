@@ -65,12 +65,12 @@ export function vote(reads) {
   reads.forEach((lines, r) => lines.flat().filter(w => letters(w.t) >= 2 && w.c > 20).forEach(w => {
     const t = snap(w.t.replace(/^[^\p{L}\d]+|[^\p{L}\d]+$/gu, '')), cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2;
     const g = groups.find(g => !g.all.some(o => o.r === r && o.x0 !== w.x0) && cx > g.x0 && cx < g.x1 && cy > g.y0 && cy < g.y1 && (w.x1 - w.x0) > (g.x1 - g.x0) * 0.6 && (w.x1 - w.x0) < (g.x1 - g.x0) * 1.6);
-    (g || (groups.push({ x0: w.x0, x1: w.x1, y0: w.y0, y1: w.y1, all: [] }), groups.at(-1))).all.push({ ...w, t, r });
+    (g || (groups.push({ x0: w.x0, x1: w.x1, y0: w.y0, y1: w.y1, all: [] }), groups.at(-1))).all.push({ ...w, t, r, raw: w.t });
   }));
   const words = groups.flatMap(g => {
     const by = {}; for (const w of g.all) { const e = by[bare(w.t)] ||= { n: 0, t: w.t }; e.n += w.c * (DISH.some(d => bare(d) === bare(w.t)) ? 2 : 1); }
     const e = Object.values(by).sort((a, b) => b.n - a.n)[0], same = g.all.filter(w => bare(w.t) === bare(e.t));
-    return new Set(same.map(w => w.r)).size >= 2 || same.some(w => w.c >= 90) ? [{ t: e.t, c: Math.min(90, Math.max(45 + same.length * 12, ...same.map(w => w.c * 0.8))), x0: med(same.map(w => w.x0)), x1: med(same.map(w => w.x1)), y0: med(same.map(w => w.y0)), y1: med(same.map(w => w.y1)) }] : [];
+    return new Set(same.map(w => w.r)).size >= 2 || same.some(w => w.c >= 90 || (bare(e.t).length > 6 && DISH.some(d => bare(d) === bare(e.t)) && w.c >= (bare(w.raw) === bare(e.t) ? 25 : 60))) ? [{ t: e.t, c: Math.min(90, Math.max(45 + same.length * 12, ...same.map(w => w.c * 0.8))), x0: med(same.map(w => w.x0)), x1: med(same.map(w => w.x1)), y0: med(same.map(w => w.y0)), y1: med(same.map(w => w.y1)) }] : [];
   }).sort((a, b) => a.y0 - b.y0);
   const lines = [];
   for (const w of words) { const l = lines.find(l => Math.abs((l[0].y0 + l[0].y1) - (w.y0 + w.y1)) / 2 < (w.y1 - w.y0) * 0.5); l ? l.push(w) : lines.push([w]); }
@@ -92,7 +92,7 @@ export function pickTitle(lines, top) {
   if (!c.length) return { text: '', score: 0, sure: false };
   const best = c.reduce((a, b) => b.h * Math.min(b.c, 85) > a.h * Math.min(a.c, 85) ? b : a), i = c.indexOf(best), take = [best];
   for (const d of [-1, 1]) for (let j = i + d; c[j] && take.length < 3; j += d) { const n = d < 0 ? take[0] : take.at(-1), gap = d < 0 ? n.y0 - c[j].y1 : c[j].y0 - n.y1; if (c[j].big < best.big * 0.6 || gap > best.h * 0.9) break; d < 0 ? take.unshift(c[j]) : take.push(c[j]); }
-  const t = take.map(l => l.ws.map(w => exact(w.t)).join(' ')).join(' ').replace(/(?<!\p{L})(\p{L}{3,}) (?=\1\p{L})/giu, '').replace(/^[^\p{L}\d]+|[^\p{L}\d!?)]+$/gu, '');
+  const t = take.map(l => l.ws.map(w => exact(w.t)).join(' ')).join(' ').replace(/(?<!\p{L})(\p{L}{3,}) (?=\1\p{L})/giu, '').replace(/(\p{L}{3,}) (\p{L}{2,})(?!\p{L})/gu, (m, a, b) => a.toLowerCase().endsWith(b.toLowerCase()) ? a : m).replace(/^[^\p{L}\d]+|[^\p{L}\d!?)]+$/gu, '');
   return { text: letters(t) >= 4 ? t.slice(0, 90) : '', score: best.h * letters(t) * best.c / 100, sure: best.c > 80 && best.h > body * 1.35 && best.h < body * 3.5 && letters(t) >= 5 };
 }
 
@@ -107,7 +107,7 @@ export function layout(lines) {
   for (const l of lines) {
     const ws = l.map(w => { const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2; return { t: w.t, c: w.c, x0: w.x0 + k * cy, x1: w.x1 + k * cy, y: cy - k * cx, h: w.y1 - w.y0 }; }).sort((a, b) => a.x0 - b.x0);
     let cur = [ws[0]];
-    for (const w of ws.slice(1)) { if (w.x0 - cur.at(-1).x1 > Math.max(H, w.h) * 1.3) { segs.push(cur); cur = [w]; } else cur.push(w); }
+    for (const w of ws.slice(1)) { if (w.x0 - cur.at(-1).x1 > Math.max(H, w.h) * (Math.min(w.h, cur.at(-1).h) > H * 1.25 ? 1.9 : 1.3)) { segs.push(cur); cur = [w]; } else cur.push(w); }
     segs.push(cur);
   }
   const bits = ws => ws.every(w => /^[|¦:]+$/.test(w.t) || (w.c < 45 && !/\d/.test(w.t) && letters(w.t) > 0 && letters(w.t) < 4));
@@ -197,7 +197,7 @@ export const isHeading = s => /^\P{L}*(?:\p{L}{1,2}\s+)?(?:składnik|sposób|prz
 function emit(rows, H, out) {
   const ls = rows.map(r => ({ y: r.y, ws: r.s.flatMap(s => s.ws) }));
   // Kropki, kratki i ikonki listy: krótki znak przed wspólną lewą krawędzią tekstu
-  const near = (a, b) => Math.abs(a - b) < H * 0.45;
+  const near = (a, b) => (Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1) < H * 2.6 && Math.abs(a.x0 - b.x0) < H * 0.8) || Math.abs(a - b) < H * 0.45;
   const second = ls.filter(l => l.ws.length > 1).map(l => l.ws[1].x0);
   const edge = x => ls.filter(l => l.ws[0] && near(l.ws[0].x0, x)).length + second.filter(s => near(s, x)).length;
   const digitAt = x => ls.filter(l => l.ws[0] && near(l.ws[0].x0, x) && NUMS.test(l.ws[0].t)).length;
@@ -211,6 +211,47 @@ function emit(rows, H, out) {
   }
   const full = ls.filter(l => l.ws.length), pitch = full.slice(1).map((l, i) => l.y - full[i].y).filter(d => d > H * 0.6).sort((a, b) => a - b), p = pitch[Math.floor(pitch.length * 0.2)] || H * 1.6;
   full.forEach((l, i) => { if (i && l.y - full[i - 1].y > p * 1.18 + H * 0.08) out.push(''); out.push((l.mark || '') + text(l.ws)); });
+}
+
+/** Drobny druk albo dużo niepewnych słów: warto czytać z bliska. Przy dużych literach zbliżenie tylko dodaje śmieci. */
+export function smallPrint(lines) { const w = lines.flat().filter(x => letters(x.t) > 2); return med(w.map(x => x.y1 - x.y0)) < 31 || w.filter(x => x.c < 75).length > w.length * 0.06; }
+/** Zwarte bloki tekstu na stronie, do ponownego odczytu z bliska: [{x0, y0, x1, y1, h}], h to wysokość liter. */
+export function textBlocks(lines, W) {
+  const ok = w => w.c > 50 && (letters(w.t) > 1 || /\d/.test(w.t)), H = med(lines.flat().filter(w => w.c > 60 && letters(w.t) > 2).map(w => w.y1 - w.y0)) || 20, segs = [];
+  for (const l of lines) { let cur = null; for (const w of [...l].sort((a, b) => a.x0 - b.x0)) { const h = w.y1 - w.y0; if (h > H * (w.c > 80 && letters(w.t) > 3 ? 2.3 : 1.9) || w.c < 20 || !/[\p{L}\d]/u.test(w.t)) continue; if (cur && w.x0 - cur.x1 < H * 1.6) Object.assign(cur, { x1: Math.max(cur.x1, w.x1), y0: Math.min(cur.y0, w.y0), y1: Math.max(cur.y1, w.y1), hs: [...cur.hs, h], ok: cur.ok || ok(w) }); else segs.push(cur = { x0: w.x0, y0: w.y0, x1: w.x1, y1: w.y1, hs: [h], ok: ok(w) }); } }
+  let out = segs.filter(s => s.ok).sort((a, b) => a.y0 - b.y0);
+  const near = (a, b) => Math.max(a.y0, b.y0) - Math.min(a.y1, b.y1) < H * 1.1 && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > 0 && (Math.abs(a.x0 - b.x0) < H * 5 || Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0);
+  for (let go = true; go;) { go = false; for (let i = 0; i < out.length; i++) for (let j = out.length - 1; j > i; j--) if (near(out[i], out[j])) { const a = out[i], b = out[j]; out[i] = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1), hs: [...a.hs, ...b.hs] }; out.splice(j, 1); go = true; } }
+  out = out.filter(b => b.x1 - b.x0 > H * 2).map(b => ({ ...b, h: med(b.hs), hs: 0 }));
+  // Zapas po bokach na ucięte słowa i numery, ale nie na sąsiednią kolumnę
+  return out.map(b => { const by = out.filter(o => o !== b && o.y0 < b.y1 && o.y1 > b.y0), l = Math.max(0, ...by.filter(o => o.x1 <= b.x0).map(o => o.x1 + b.h * 0.4)), r = Math.min(W, ...by.filter(o => o.x0 >= b.x1).map(o => o.x0 - b.h * 0.6)); return { x0: Math.min(b.x0, Math.max(l, b.x0 - b.h * 3.5)), x1: Math.max(b.x1, Math.min(r, b.x1 + b.h * 4)), y0: b.y0 - b.h * 0.7, y1: b.y1 + b.h * 0.7, h: b.h, in0: b.x0, in1: b.x1 }; });
+}
+/** Zastępuje tekst bloków odczytem z bliska; o każdym słowie decyduje głosowanie. close: [{b, reads: [wiersze, …]}]. */
+export function refine(all, close) {
+  const over = (a, b) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), same = (a, b) => Math.abs((a.y0 + a.y1) - (b.y0 + b.y1)) / 2 < Math.max(a.y1 - a.y0, b.y1 - b.y0) * 0.5 && Math.max(Math.abs(a.x0 - b.x0), Math.abs(a.x1 - b.x1)) < 0.4 * Math.max(a.y1 - a.y0, b.y1 - b.y0);
+  const key = t => t.toLowerCase().replace(/^[^\p{L}\d½¼¾%(]+/u, ''), w8 = l => l.reduce((n, w) => n + Math.max(0, w.c - 35) * Math.max(1, letters(w.t)), 0), mid = l => med(l.map(w => (w.y0 + w.y1) / 2));
+  let out = all;
+  for (const { b, reads } of close) {
+    const tidy = reads.map(ls => ls.map(l => l.filter((w, i) => (/[\p{L}\d½¼¾%–—-]/u.test(w.t) || !i) && ((w.x1 > b.in0 - b.h * 0.3 && w.x0 < b.in1 + b.h * 0.2) || (w.c >= 60 && letters(w.t) > 1) || (w.x0 < b.in0 && /^(?:\d{1,3}|\d{1,2}[.)]|[•*«»+·-]{1,2})$/.test(w.t))))).filter(l => l.some(w => w.c >= 50 && (letters(w.t) > 2 || /\d/.test(w.t)))));
+    const old = [];
+    for (const l of out) { let cur = null; for (const w of [...l].sort((a, b) => a.x0 - b.x0)) { if (cur && w.x0 - cur.at(-1).x1 < b.h * 1.6) cur.push(w); else old.push(cur = [w]); } }
+    tidy.push(old.filter(l => { const y = mid(l); return y > b.y0 + b.h * 0.7 && y < b.y1 - b.h * 0.7 && over({ x0: l[0].x0, x1: l.at(-1).x1 }, { x0: b.in0, x1: b.in1 }) > 0; }));
+    const lines = [];
+    // Ten sam wiersz w kilku odczytach: wygrywa pełniejszy i pewniejszy
+    tidy.forEach((ls, n) => { for (const l of ls) { const y = mid(l), i = lines.findIndex(o => Math.abs(mid(o) - y) < b.h * 0.5 && over({ x0: o[0].x0, x1: o.at(-1).x1 }, { x0: l[0].x0, x1: l.at(-1).x1 }) > 0); if (i < 0) lines.push(l); else if (w8(l) > w8(lines[i]) * (n < reads.length ? 1.02 : 1.15)) lines[i] = l; } });
+    if (!lines.length) continue;
+    const inside = w => { const cx = (w.x0 + w.x1) / 2, cy = (w.y0 + w.y1) / 2; return cx > b.in0 && cx < b.in1 && cy > b.y0 + b.h * 0.7 && cy < b.y1 - b.h * 0.7; };
+    const voted = lines.map(l => l.map(w => {
+      const c = [w, ...tidy.flat(2).filter(o => o !== w && same(o, w))]; if (c.length < 2) return w;
+      const n = {}; for (const o of c) n[key(o.t)] = (n[key(o.t)] || 0) + Math.max(o.c, 12);
+      const k = Object.entries(n).sort((x, y) => y[1] - x[1])[0][0], v = c.filter(o => key(o.t) === k).sort((x, y) => y.c - x.c)[0];
+      return { ...w, t: v.t, c: Math.max(v.c, w.c, c.filter(o => key(o.t) === k).length > 1 && /[\p{L}\d]/u.test(k) ? 60 : 0) }; // zgodne odczyty potwierdzają słowo
+    }));
+    // Ze starego odczytu zostaje tylko to, czego z bliska nie widać
+    const flat = voted.flat(), hit = (p, q) => over(p, q) > 0.25 * Math.min(p.x1 - p.x0, q.x1 - q.x0) && Math.min(p.y1, q.y1) - Math.max(p.y0, q.y0) > 0.3 * Math.min(p.y1 - p.y0, q.y1 - q.y0);
+    out = out.map(l => l.filter(w => !flat.some(f => hit(f, w)) && (!inside(w) || (w.c > 75 && letters(w.t) > 3)))).filter(l => l.length).concat(voted);
+  }
+  return out;
 }
 
 /** Szuka na stronie fotografii potrawy. d: RGBA małej kopii, text: prostokąty słów w tej skali → [x0, y0, x1, y1] albo null. */

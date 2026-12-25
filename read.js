@@ -1,6 +1,6 @@
 /* Odczytywanie przepisów ze zdjęć, linków i tekstu.
    Bez klucza: OCR w telefonie (Tesseract). Z kluczem: Claude, zapytania idą prosto do api.anthropic.com. */
-import { layout, merge, pickTitle, bodyTop, vote, findPhoto } from './layout.js';
+import { layout, merge, pickTitle, bodyTop, vote, findPhoto, textBlocks, refine, smallPrint } from './layout.js';
 import { CATEGORIES, parseText, fromHtml, guessCategory, findServings } from './parse.js';
 
 export const MODELS = { 'claude-opus-5-6': 'Dokładny', 'claude-haiku-5-5': 'Oszczędny' };
@@ -157,13 +157,13 @@ function forOcr(img, box) {
 async function ocr(imgs, progress) {
   progress('Przygotowuję czytnik…');
   const base = new URL('vendor/ocr/', import.meta.url).href;
-  let w, title = null, pass = 0;
+  let w, title = null, pass = 0, step = 45;
   try {
     const { default: T } = await import('./vendor/ocr/tesseract.esm.min.js');
     let page = 0;
     w = await T.createWorker('pol', 1, {
       workerPath: base + 'worker.min.js', corePath: base + 'tesseract-core-simd-lstm.wasm.js', langPath: base.slice(0, -1), workerBlobURL: false,
-      logger: m => m.status === 'recognizing text' && progress(`Czytam zdjęcie${imgs.length > 1 ? ` ${page} z ${imgs.length}` : ''}: ${Math.round((pass * 70 + m.progress * (pass ? 30 : 70)))}%`)
+      logger: m => m.status === 'recognizing text' && progress(`Czytam zdjęcie${imgs.length > 1 ? ` ${page} z ${imgs.length}` : ''}: ${Math.round(pass + m.progress * step)}%`)
     });
     const words = async (c, mode, k = 1, dy = 0) => {
       await w.setParameters({ tessedit_pageseg_mode: mode });
@@ -176,12 +176,12 @@ async function ocr(imgs, progress) {
     const head = (c, k, y1, light) => tint(shrink(c, k, y1), light);
     let out = '', servings = null, pic = null;
     for (const img of imgs) {
-      page++; pass = 0;
+      page++; pass = 0; step = 45;
       const box = content(img), [big, raw] = forOcr(img, box);
       const main = await words(big, '3');
       // Drugie przejście w mniejszej skali łapie duże i ozdobne napisy oraz to, co pierwsze pominęło
-      pass = 1;
-      const all = merge(main, await words(shrink(raw, 0.5), '11', 0.5));
+      pass = 45; step = 15;
+      let all = merge(main, await words(shrink(raw, 0.5), '11', 0.5));
       if (page === 1) {
         title = pickTitle(all, bodyTop(all, big.height));
         if (!title.sure) { // ozdobny tytuł na zdjęciu: czytamy sam nagłówek strony w kilku skalach
@@ -194,6 +194,18 @@ async function ocr(imgs, progress) {
         const k = 300 / raw.width, small = shrink(raw, k), box = findPhoto(small.getContext('2d').getImageData(0, 0, small.width, small.height).data, small.width, small.height, all.flat().filter(x => x.c > 70 && x.t.replace(/\P{L}/gu, '').length > 3).map(x => ({ x0: x.x0 * k, y0: x.y0 * k, x1: x.x1 * k, y1: x.y1 * k })));
         if (box) { const [x0, y0, x1, y1] = box.map(v => v / k); pic = await photo(draw(raw, x1 - x0, y1 - y0, [x0, y0, x1, y1]).toDataURL('image/jpeg', 0.92)); }
       }
+      // Trzecie przejście: każdy blok tekstu osobno, powiększony, bez zdjęć i ozdób dookoła
+      const blocks = smallPrint(all) ? textBlocks(all, raw.width) : [], close = [];
+      for (const b of blocks) {
+        const reads = []; step = 38 / blocks.length / 2;
+        for (const [src, px] of [[raw, 42], [big, 36]]) {
+          if ((b.x1 - b.x0) * px / b.h < 40) continue;
+          pass = 60 + (close.length * 2 + reads.length) * step; const k = Math.min(px / b.h, 3000 / (b.x1 - b.x0));
+          reads.push((await words(draw(src, (b.x1 - b.x0) * k, (b.y1 - b.y0) * k, [b.x0, b.y0, b.x1, b.y1]), '6', k, b.y0)).map(l => l.map(w => ({ ...w, x0: w.x0 + b.x0, x1: w.x1 + b.x0 }))));
+        }
+        close.push({ b, reads });
+      }
+      all = refine(all, close);
       const text = layout(all);
       if (!servings && !findServings(text)) { // „Porcje”, a obok lub pod spodem liczba, której zwykły odczyt nie złapał
         for (const p of all.flat().filter(x => /^\P{L}*(?:porcj[ei]|osób|osoby)\P{L}*$/iu.test(x.t)).sort((a, b) => a.y0 - b.y0).slice(0, 2)) {

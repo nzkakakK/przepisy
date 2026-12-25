@@ -1,5 +1,5 @@
 // Po każdej zmianie plików aplikacji podbij numer wersji.
-const CACHE = 'przepisy-v4';
+const CACHE = 'przepisy-v5';
 // Duże, niezmienne biblioteki pobierane dopiero przy pierwszym użyciu. Zmień numer po ich podmianie.
 const LIBS = 'przepisy-biblioteki-1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parse.js', 'layout.js', 'food.js', 'read.js', 'pdf.js', 'manifest.webmanifest',
@@ -12,9 +12,13 @@ self.addEventListener('install', e => {
     .then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
+  let old = false;
   e.waitUntil(caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k.startsWith('przepisy-') && k !== CACHE && k !== LIBS).map(k => caches.delete(k))))
-    .then(() => self.clients.claim()));
+    .then(async keys => { old = keys.some(k => /^przepisy-v[1-4]$/.test(k)); await Promise.all(keys.filter(k => k.startsWith('przepisy-') && k !== CACHE && k !== LIBS).map(k => caches.delete(k))); })
+    .then(() => self.clients.claim())
+    // Bez czekania na wynik: nowa strona ładuje się dopiero, gdy ta obsługa się skończy.
+    // Wersje do 4 nie umiały się same odświeżyć i pokazywały stary program aż do kolejnego otwarcia
+    .then(async () => { if (old) for (const c of await self.clients.matchAll({ type: 'window' })) c.navigate(c.url).catch(() => {}); }));
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
