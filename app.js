@@ -1,6 +1,6 @@
 import { CATEGORIES, parseIngredient, amount, portions, minutes, planIngredients, timers, fold, tidy, stepHead } from './parse.js';
 import { food, motif, catFood, foods } from './food.js';
-import { MODELS, ReadError, photo, fromImages, fromLink, fromText, cleanUrl } from './read.js';
+import { checkKey, ReadError, photo, fromImages, fromLink, fromText, cleanUrl } from './read.js';
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const view = $('#view'), dock = $('#dock'), sheet = $('#sheet'), full = $('#full'), cook = $('#cook'), toastEl = $('#toast'), pick = $('#pick');
@@ -18,7 +18,7 @@ const I = {
 };
 
 /** Numer zgodny z CACHE w sw.js. */
-const VERSION = 5;
+const VERSION = 6;
 
 /* ---------- Dane (IndexedDB tego urządzenia) ---------- */
 let recipes = [];
@@ -50,7 +50,8 @@ function clean(r) {
   };
 }
 const setting = (k, v) => { try { if (v === undefined) return localStorage.getItem('przepisy.' + k); v ? localStorage.setItem('przepisy.' + k, v) : localStorage.removeItem('przepisy.' + k); } catch { return null; } };
-const ai = () => ({ key: setting('klucz'), model: MODELS[setting('model')] ? setting('model') : 'claude-opus-5-6' });
+/** Darmowy klucz Google Gemini; bez niego czyta zwykły czytnik w telefonie. */
+const ai = () => setting('gemini');
 
 /* ---------- Lista ---------- */
 let query = '', cat = '';
@@ -244,7 +245,7 @@ function addSheet() {
     ${row('link', I.link, 'Link', 'Ze strony z przepisem')}
     ${row('paste', I.text, 'Wklejony tekst', 'Np. z wiadomości lub notatki')}
     ${row('blank', I.pen, 'Wpisz samodzielnie', 'Pusty formularz')}</div>
-    ${ai().key ? '' : `<p class="hint">Teraz zdjęcia czyta prosty czytnik w telefonie. Radzi sobie z wyraźnym drukiem. Do pisma ręcznego i trudnych zdjęć <button class="ln" data-act="settings">włącz odczyt przez Claude</button>.</p>`}`);
+    ${ai() ? '' : `<p class="hint">Trudne zdjęcia i pismo ręczne lepiej czyta darmowy Gemini od Google. <button class="ln" data-act="settings">Włącz Gemini</button></p>`}`);
 }
 function linkSheet(v = '', err = '') {
   openSheet('Przepis z linku', `<form data-form="link"><label class="f">Adres strony<input name="url" type="url" inputmode="url" value="${esc(v)}" placeholder="https://" autocomplete="off" autocapitalize="off" required></label>
@@ -331,7 +332,7 @@ function drawCheck() {
   const odd = draft.ing.map((l, i) => [l, i]).filter(([l]) => draft.doubt.has(l)), todo = [
     ...(full.querySelector('[name=servings]').value ? [] : [`<button type="button" data-act="fillservings">${icon(I.people)}<span>Wpisz liczbę porcji</span>${icon(I.next)}</button>`]),
     ...odd.map(([l, i]) => `<button type="button" data-act="item" data-k="ing" data-i="${i}">${icon(I.pen)}<span>${esc(l)}</span>${icon(I.next)}</button>`)];
-  box.innerHTML = `<div class="check">${todo.length ? `<strong>Do sprawdzenia: ${todo.length}</strong>${todo.join('')}` : `<strong>${icon(I.check)}Odczytane</strong><p>Przejrzyj przepis i naciśnij Zapisz.</p>`}${scanUrls.length ? `<button type="button" class="src2" data-act="showscan">${icon(I.camera)}<span>Porównaj ze zdjęciem</span>${icon(I.next)}</button>` : ''}</div>`;
+  box.innerHTML = `<div class="check">${draft.info ? `<p>${esc(draft.info)}</p>` : ''}${todo.length ? `<strong>Do sprawdzenia: ${todo.length}</strong>${todo.join('')}` : `<strong>${icon(I.check)}Odczytane</strong><p>Przejrzyj przepis i naciśnij Zapisz.</p>`}${scanUrls.length ? `<button type="button" class="src2" data-act="showscan">${icon(I.camera)}<span>Porównaj ze zdjęciem</span>${icon(I.next)}</button>` : ''}</div>`;
 }
 let editing = null;
 function itemSheet(k, i, head, fresh) {
@@ -406,12 +407,12 @@ async function share(file) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true;
 }
 function settingsSheet() {
-  const { key, model } = ai();
-  openSheet('Ustawienia', `<h3>Odczyt przez Claude</h3><p class="soft">Czyta pismo ręczne, trudne zdjęcia i strony, z którymi prosty czytnik sobie nie radzi. Tłumaczy też przepisy na polski.</p>
-    ${key ? `<fieldset class="seg"><legend>Model</legend>${Object.entries(MODELS).map(([m, t]) => `<label><input type="radio" name="model" value="${m}" ${m === model ? 'checked' : ''}><span>${t}</span></label>`).join('')}</fieldset>
-      <p class="hint">Dokładny kosztuje orientacyjnie 20–40 gr za przepis, oszczędny około grosza.</p><button class="btn" data-act="delkey">Usuń klucz z telefonu</button>`
-    : `<form data-form="key"><label class="f">Klucz API<input name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" required></label><button class="btn main">Włącz</button></form>
-      <p class="hint">Klucz utworzysz na <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">platform.claude.com</a>. To osobne, płatne konto, niezależne od abonamentu Claude. Ustaw tam limit wydatków. Klucz zostaje w tym telefonie. Zdjęcia i teksty trafiają do Anthropic tylko przy odczycie.</p>`}
+  openSheet('Ustawienia', `<h3>Lepszy odczyt za darmo</h3>${ai() ? `<p class="okay">${icon(I.check)}Gemini jest włączony</p>
+      <p class="soft">Czyta zdjęcia, strony i wklejony tekst. Gdy skończy się darmowy limit albo nie ma internetu, przepis odczyta zwykły czytnik.</p><button class="btn" data-act="delkey">Wyłącz i usuń klucz</button>`
+    : `<p class="soft">Gemini od Google lepiej czyta trudne zdjęcia i pismo ręczne. Włączasz go raz:</p>
+      <ol class="how"><li>Otwórz stronę Google i zaloguj się.<a class="btn" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Otwórz stronę Google</a></li><li>Utwórz klucz przyciskiem „Create API key” i skopiuj go. Nie włączaj tam płatności (Billing).</li><li>Wróć tutaj i wklej klucz.</li></ol>
+      <form data-form="key"><label class="f">Klucz<input name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required></label><button class="btn main">Sprawdź i włącz</button></form>
+      <p class="hint">Klucz zostaje w tym telefonie. Zdjęcia i teksty przepisów trafiają do Google, który w darmowym wariancie może ich używać do ulepszania swoich usług.</p>`}
     <h3>Kopia zapasowa</h3><p class="soft">Przepisy są tylko w tym telefonie. Usunięcie aplikacji je kasuje.</p>
     <div class="two"><button class="btn" data-act="export" ${recipes.length ? '' : 'disabled'}>Zapisz kopię</button><button class="btn" data-act="import">Wczytaj kopię</button></div><p class="hint">Wersja aplikacji: ${VERSION}</p>`);
 }
@@ -465,7 +466,7 @@ const acts = {
   unit: b => { const q = $('[name=q]', sheet), v = b.dataset.v, s = q.value.trim(); q.value = /^[½¼¾]$/.test(v) ? (/^\d+$/.test(s) ? s + v : v + s.replace(/^[\d.,½¼¾\s]+/, ' ')) : (s.match(/^[\d.,½¼¾\s–-]+/)?.[0].trim() || '1') + ' ' + v; },
   fillservings: () => $('[name=servings]', full).focus(),
   showscan: () => openSheet('Twoje zdjęcie', `<div class="scans">${scanUrls.map(u => `<img src="${u}" alt="Zdjęcie źródłowe">`).join('')}</div>`),
-  sharepdf: () => share(pdf), delkey: () => { setting('klucz', ''); settingsSheet(); toast('Klucz usunięty z telefonu.'); },
+  sharepdf: () => share(pdf), delkey: () => { setting('gemini', ''); settingsSheet(); toast('Gemini wyłączony, klucz usunięty z telefonu.'); },
   export: async () => { const d = new Date().toLocaleDateString('sv'); if (await share(new File([JSON.stringify({ app: 'przepisy', recipes })], `przepisy-${d}.json`, { type: 'application/json' }))) sheet.close(); }
 };
 document.addEventListener('click', e => {
@@ -476,7 +477,6 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   if (e.target.id === 'range') setScale(+e.target.value);
   if (e.target.id === 'q') { query = e.target.value; $('#grid').innerHTML = cards(); }
-  if (e.target.name === 'model') setting('model', e.target.value);
   if (e.target.name === 'format') setting('format', e.target.value);
 });
 document.addEventListener('submit', e => {
@@ -485,7 +485,12 @@ document.addEventListener('submit', e => {
     recipe: () => submitRecipe(f), item: () => { if (keepItem()) sheet.close(); else toast('Wpisz treść albo usuń ten wiersz.'); },
     link: () => { const raw = d.get('url'), u = cleanUrl(raw); u ? read(p => fromLink(u, ai(), p), m => linkSheet(u, m)) : linkSheet(raw, 'To nie wygląda na adres strony.'); },
     paste: () => { const t = d.get('text'); read(p => fromText(t, ai(), p), m => pasteSheet(t, m)); },
-    key: () => { const k = d.get('key').trim(); if (!/^sk-ant-[\w-]{20,}$/.test(k)) return toast('Klucz powinien zaczynać się od sk-ant-.'); setting('klucz', k); settingsSheet(); toast('Odczyt przez Claude włączony.'); },
+    key: async () => {
+      const k = d.get('key').replace(/\s+/g, ''), b = $('.main', f); if (k.length < 20) return toast('To nie wygląda na cały klucz. Skopiuj go jeszcze raz.');
+      b.disabled = true; b.textContent = 'Sprawdzam…'; const err = await checkKey(k); if (!f.isConnected) return;
+      if (err) { b.disabled = false; b.textContent = 'Sprawdź i włącz'; return toast(err.replace(' w ustawieniach', '')); }
+      setting('gemini', k); settingsSheet(); toast('Gemini włączony.');
+    },
     book: () => { const ids = d.getAll('r'), t = d.get('title').trim() || 'Książka kucharska'; if (!ids.length) return toast('Zaznacz choć jeden przepis.'); setting('tytul', t);
       const l = recipes.filter(r => ids.includes(r.id)).sort((a, b) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category) || a.title.localeCompare(b.title, 'pl'));
       runPdf(l.map(r => ({ recipe: r, servings: r.servings })), { title: t, format: d.get('format'), book: true }, t); },
@@ -494,6 +499,7 @@ document.addEventListener('submit', e => {
 });
 
 /* ---------- Start ---------- */
+setting('klucz', ''); setting('model', ''); // po dawnym płatnym odczycie
 try { recipes = await store('readonly', s => s.getAll()); byDate(); } catch { toast('Pamięć przeglądarki jest zablokowana, więc przepisy się nie zapiszą.'); }
 render();
 if ('serviceWorker' in navigator) {
