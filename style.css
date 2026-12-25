@@ -172,3 +172,7 @@ input[type=range]::-webkit-slider-thumb { box-shadow: 0 0 12px rgb(255 51 85 / .
 .chips.wrap { flex-wrap: wrap; margin: 8px 0 0; padding: 0; } .chips.wrap + .btn { margin-top: 24px; } .chips.on .i { width: 17px; height: 17px; margin-right: -3px; color: var(--soft); }
 .card strong { padding-bottom: 4px; } .card small { margin-top: 4px; }
 .food { filter: none; } .tile .food { width: 92%; } .hero .tile .food { width: 172px; filter: drop-shadow(0 0 26px rgb(255 120 60 / .35)); } .chips .food { width: 27px; margin-left: -7px; }
+.did { border: 1.5px solid var(--quick); color: var(--quick); } [data-tab=made] h3 { font: 700 21px/1.2 var(--head); margin: 0; } [data-tab=made] h3 + p { margin: 6px 0 0; }
+.days { list-style: none; margin: 18px 0 0; padding: 0; } .days li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); } .days strong, .days small { display: block; } .days small { color: var(--soft); font-size: 15px; } .days .round { background: none; color: var(--soft); }
+.recipe .tabs { gap: 0; } .recipe .tabs button { padding: 0 3px; font-size: 15.5px; } @media (max-width: 350px) { .recipe .tabs button { padding: 0 2px; font-size: 14px; } }
+[data-tab=made] .two { grid-template-columns: 1.15fr 1fr; gap: 10px; } [data-tab=made] .btn { padding: 0 8px; gap: 7px; white-space: nowrap; font-size: 16px; }

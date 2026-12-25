@@ -14,11 +14,11 @@ const I = {
   people: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 19c0-3.200 2.300-5 5.500-5s5.500 1.800 5.500 5M15.500 5.300a3 3 0 0 1 0 5.400M17 14.300c2.200.6 3.500 2.300 3.500 4.700',
   camera: 'M4 8h4l1.5-2.5h5L16 8h4v11H4zM12 10a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4', link: 'M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1',
   text: 'M5 6h14M5 10h14M5 14h14M5 18h8', pen: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', dots: 'M5 12h.01M12 12h.01M19 12h.01', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2',
-  funnel: 'M4 6h16M7 12h10M10 18h4', check: 'M5 12.500l4.5 4.500L19 7.5', trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', up: 'M12 15V4M8 8l4-4 4 4M5 13v7h14v-7', flame: 'M12 3c1 4 5 5.5 5 10.500a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 1.7 2C11 9 10.5 6 12 3z'
+  days: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', funnel: 'M4 6h16M7 12h10M10 18h4', check: 'M5 12.500l4.5 4.500L19 7.5', trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', up: 'M12 15V4M8 8l4-4 4 4M5 13v7h14v-7', flame: 'M12 3c1 4 5 5.5 5 10.500a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 1.7 2C11 9 10.5 6 12 3z'
 };
 
 /** Numer zgodny z CACHE w sw.js. */
-const VERSION = 11;
+const VERSION = 12;
 
 /* ---------- Dane (IndexedDB tego urządzenia) ---------- */
 let recipes = [];
@@ -55,13 +55,18 @@ const JPEG = /^data:image\/jpeg;base64,[\w+/=]+$/, MAX_PAGES = 12;
 const cleanPages = a => (Array.isArray(a) ? a : []).filter(p => JPEG.test(p)).slice(0, MAX_PAGES);
 const text = (s, n) => String(s ?? '').slice(0, n);
 const posInt = (n, max) => Number.isFinite(+n) && +n >= 1 ? Math.min(max, Math.round(+n)) : null;
+/** Dni, w które przepis był robiony: 'RRRR-MM-DD', od najnowszego, bez powtórek i bez przyszłości. */
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayOf = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const goodDay = k => /^\d{4}-\d\d-\d\d$/.test(k) && dayKey(dayOf(k)) === k && k >= '1950-01-01' && k <= dayKey();
+const cleanDays = a => [...new Set((Array.isArray(a) ? a : []).filter(goodDay))].sort().reverse().slice(0, 1000);
 function clean(r) {
   if (!r || typeof r !== 'object' || !r.title) throw new Error('recipe');
   const list = (a, n) => (Array.isArray(a) ? a : []).map(x => text(x, n).trim()).filter(Boolean).slice(0, 200);
   return {
     id: text(r.id || uid(), 40), created: +r.created || Date.now(), title: text(r.title, 160).trim(), category: CATEGORIES.includes(r.category) ? r.category : 'Inne',
     servings: posInt(r.servings, 100), minutes: posInt(r.minutes, 14400), pace: PACES[r.pace] ? r.pace : guessPace({ ...r, steps: list(r.steps, 4000) }), ing: list(r.ing, 300), steps: list(r.steps, 4000), notes: text(r.notes, 4000).trim(),
-    photo: JPEG.test(r.photo) ? r.photo : null, url: /^https?:\/\//.test(r.url) ? text(r.url, 2000) : null
+    photo: JPEG.test(r.photo) ? r.photo : null, url: /^https?:\/\//.test(r.url) ? text(r.url, 2000) : null, made: cleanDays(r.made)
   };
 }
 const setting = (k, v) => { try { if (v === undefined) return localStorage.getItem('przepisy.' + k); v ? localStorage.setItem('przepisy.' + k, v) : localStorage.removeItem('przepisy.' + k); } catch { return null; } };
@@ -130,7 +135,7 @@ function recipe(r) {
   const todo = plan(r);
   const base = r.servings, max = base ? Math.max(12, base * 3) : 4, val = scale[r.id] ?? (base || 1), [a, b] = scaleText(r), scalable = r.ing.some(l => parseIngredient(l).qty != null);
   view.className = 'recipe';
-  const panels = [['ing', 'Składniki', r.ing.length], ['steps', 'Kroki', todo.length], ['notes', 'Notatki', r.notes], ['src', 'Źródło', true]].filter(p => p[2]), tab = panels.some(p => p[0] === tabs[r.id]) ? tabs[r.id] : panels[0][0];
+  const panels = [['ing', 'Składniki', r.ing.length], ['steps', 'Kroki', todo.length], ['notes', 'Notatki', r.notes], ['made', 'Robione', true], ['src', 'Źródło', true]].filter(p => p[2]), tab = panels.some(p => p[0] === tabs[r.id]) ? tabs[r.id] : panels[0][0];
   const facts = [[I.people, r.servings, 'Porcje'], [I.text, todo.length, 'Kroki']].filter(x => x[1]);
   view.innerHTML = `<header class="bar"><a class="round wide" href="#" data-act="home">${icon(I.back)}Przepisy</a><button class="round" data-act="menu" aria-label="Więcej">${icon(I.dots)}</button></header>
     <div class="hero${r.photo ? '' : ' bare'}">${pic(r)}</div>
@@ -144,6 +149,7 @@ function recipe(r) {
       <div class="ings">${r.ing.map((l, i) => ingRow(r, l, i)).join('')}</div></section>` : ''}
     ${todo.length ? `<section data-tab="steps" ${tab === 'steps' ? '' : 'hidden'}><ol class="steps">${todo.map(({ s, stage }, i) => `<li>${stage && stage !== todo[i - 1]?.stage ? `<h3>${typo(stage)}</h3>` : ''}<button data-act="cook" data-i="${i}" ${at[r.id] === i ? 'class="here"' : ''}><i>${i + 1}</i><span>${typo(s)}</span></button></li>`).join('')}</ol></section>` : ''}
     ${r.notes ? `<section data-tab="notes" ${tab === 'notes' ? '' : 'hidden'}><p class="notes">${typo(r.notes)}</p></section>` : ''}
+    <section data-tab="made" ${tab === 'made' ? '' : 'hidden'}>${madeList(r)}</section>
     <section data-tab="src" ${tab === 'src' ? '' : 'hidden'}></section></div>`;
   drawSource(r);
   const go = at[r.id] < todo.length ? at[r.id] : 0;
@@ -151,6 +157,30 @@ function recipe(r) {
 }
 const tabs = {}, at = {};
 const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+/** Zakładka Robione: kiedy przepis był robiony. */
+function ago(k) {
+  const n = Math.round((dayOf(dayKey()) - dayOf(k)) / 864e5);
+  if (n < 2) return n ? 'Wczoraj' : 'Dzisiaj';
+  if (n < 14) return `${n} dni temu`;
+  if (n < 60) { const w = Math.floor(n / 7); return `${w} ${w < 5 ? 'tygodnie' : 'tygodni'} temu`; }
+  if (n < 365) { const m = Math.floor(n / 30.4); return `${m} ${m < 5 ? 'miesiące' : 'miesięcy'} temu`; }
+  const y = Math.floor(n / 365), few = y % 10 > 1 && y % 10 < 5 && (y % 100 < 12 || y % 100 > 14); return y === 1 ? 'Ponad rok temu' : `Ponad ${y} ${few ? 'lata' : 'lat'} temu`;
+}
+const longDay = k => dayOf(k).toLocaleDateString('pl-PL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+function madeList(r) {
+  const l = cleanDays(r.made), today = l[0] === dayKey();
+  return `<h3>Kiedy robione</h3>${l.length ? `<p class="soft">${l.length === 1 ? 'Robione raz' : `Robione ${l.length} razy`}</p>` : '<p class="soft">Jeszcze nic tu nie ma. Zaznacz dzień, w którym to robisz.</p>'}
+    <div class="two adds"><button class="btn${today ? ' did' : ''}" data-act="madetoday" aria-pressed="${today}">${icon(today ? I.check : I.plus)}${today ? 'Dziś zrobione' : 'Dziś robione'}</button><button class="btn" data-act="madeother">${icon(I.days)}Inny dzień</button></div>
+    ${l.length ? `<ul class="days">${l.map(k => `<li><span><strong>${ago(k)}</strong><small>${longDay(k)}</small></span><button class="round" data-act="unmade" data-v="${k}" aria-label="Usuń: ${longDay(k)}">${icon(I.trash)}</button></li>`).join('')}</ul>` : ''}`;
+}
+async function setMade(id, change) {
+  const r = recipes.find(x => x.id === id); if (!r) return false;
+  const n = { ...r, made: cleanDays(change(r.made || [])) };
+  try { await save(n); } catch { toast('Nie udało się zapisać. Sprawdź wolne miejsce w telefonie.'); return false; }
+  const box = $('[data-tab=made]', view); if (box && current()?.id === id) box.innerHTML = madeList(n);
+  return true;
+}
+const addMade = (id, k) => setMade(id, a => [...a, k]), dropMade = (id, k) => setMade(id, a => a.filter(x => x !== k));
 /** Zakładka Źródło: strona i zdjęcia, z których powstał przepis. */
 let pages = [];
 async function drawSource(r) {
@@ -509,6 +539,10 @@ const acts = {
   cat: b => { cat = b.dataset.v; home(); if (sheet.open) filterSheet(); }, tempo: b => { tempo = tempo === b.dataset.v ? '' : b.dataset.v; home(); if (sheet.open) filterSheet(); },
   filter: filterSheet, nofilter: () => { cat = tempo = ''; home(); sheet.close(); },
   pace: () => { const now = paceOf(current()); openSheet('Ile to trwa', `<div class="opts">${Object.entries(PACES).map(([k, [n, d]]) => `<button class="opt" data-act="setpace" data-v="${k}" aria-pressed="${k === now}"><i class="dot ${paceCss(k)}"></i><span><strong>${n}</strong><small>${d}</small></span>${k === now ? icon(I.check) : ''}</button>`).join('')}</div>`); },
+  madetoday: async b => { const { id } = current(), k = dayKey(), on = b.getAttribute('aria-pressed') === 'true';
+    if (await (on ? dropMade : addMade)(id, k)) toast(on ? 'Odznaczono dzisiaj.' : 'Zaznaczono: dziś robione.', () => (on ? addMade : dropMade)(id, k)); },
+  madeother: () => openSheet('Kiedy robione', `<form data-form="made"><label class="f">Dzień<input name="day" type="date" max="${dayKey()}" value="${dayKey()}" required></label><button class="btn main">Zapisz</button></form>`),
+  unmade: async b => { const { id } = current(), k = b.dataset.v; if (await dropMade(id, k)) toast('Usunięto dzień.', () => addMade(id, k)); },
   setpace: async b => { try { await save({ ...current(), pace: b.dataset.v }); } catch { return toast('Nie udało się zapisać.'); } sheet.close(); render(); },
   thumbs: b => { setting('miniatury', b.dataset.v); render(); settingsSheet(); },
   sample: async () => { const r = clean(SAMPLE); await save(r); location.hash = 'p/' + r.id; },
@@ -565,6 +599,7 @@ document.addEventListener('submit', e => {
   ({
     recipe: () => submitRecipe(f), item: () => { if (keepItem()) sheet.close(); else toast('Wpisz treść albo usuń ten wiersz.'); },
     link: () => { const raw = d.get('url'), u = cleanUrl(raw); u ? read(p => fromLink(u, ai(), p), m => linkSheet(u, m)) : linkSheet(raw, 'To nie wygląda na adres strony.'); },
+    made: async () => { const k = d.get('day'), { id } = current(); if (!goodDay(k)) return toast('Wybierz dzisiejszy albo wcześniejszy dzień.'); if (await addMade(id, k)) { sheet.close(); toast('Zapisano dzień.'); } },
     srclink: () => { const u = cleanUrl(d.get('url')); u ? setLink(u) : toast('To nie wygląda na adres strony.'); },
     paste: () => { const t = d.get('text'); read(p => fromText(t, ai(), p), m => pasteSheet(t, m)); },
     key: async () => {
