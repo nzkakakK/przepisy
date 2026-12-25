@@ -42,7 +42,7 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
   [['Head', 'normal'], ['Text', 'normal'], ['Text', 'bold']].forEach(([n, s], i) => { doc.addFileToVFS(`f${i}.ttf`, f[i]); doc.addFont(`f${i}.ttf`, n, s); });
   doc.setProperties({ title });
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), k = format === 'a5' ? 0.8 : 1;
-  const M = 18 * k, bottom = H - 20 * k;
+  const M = 18 * k, m1 = 13 * k, bottom = H - 20 * k;
   const PT = 0.3528;
   const font = (n, s, size, col = INK) => { doc.setFont(n, s); doc.setFontSize(size * k); doc.setTextColor(...col); };
   const wrap = (t, w) => doc.splitTextToSize(pdfText(t), w);
@@ -68,73 +68,140 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
   for (let i = 0; i < tocPages; i++) doc.addPage();
   const starts = [], owner = {};
 
+  /* ---------- Jeden przepis ----------
+     Nagłówek, składniki w ramce w kilku kolumnach, pod nimi kroki w dwóch. Najpierw próbny skład,
+     od największego pisma: wygrywa pierwszy mieszczący się na jednej kartce, potem na dwóch. */
+  const GAP = 7 * k, full = W - 2 * m1, low = H - 15 * k;
+
+  /** Dzieli elementy na kolumny o wysokości h. Element z glue trzyma się następnego. */
+  function fill(items, cols, h) {
+    const out = [[]]; let y = 0, i = 0;
+    while (i < items.length) {
+      let j = i; while (items[j].glue && j < items.length - 1) j++;
+      const run = items.slice(i, j + 1), first = out.at(-1).length ? run[0].before : 0;
+      const need = run.reduce((n, it, x) => n + it.h + (x ? it.before : first), 0);
+      if (y + need > h + 0.01 && out.at(-1).length) { if (out.length === cols) break; out.push([]); y = 0; continue; }
+      if (need > h + 0.01) return null;
+      run.forEach((it, x) => { y += x ? it.before : first; out.at(-1).push([it, y]); y += it.h; });
+      i = j + 1;
+    }
+    return { cols: out, used: i, h: Math.max(...out.map(c => c.length ? c.at(-1)[1] + c.at(-1)[0].h : 0)) };
+  }
+  /** Najniższe kolumny, w których mieści się wszystko; null, gdy nie wystarcza miejsca. */
+  function balance(items, cols, max) {
+    const total = items.reduce((n, it) => n + it.h + it.before, 0);
+    for (let h = Math.min(total / cols * 0.8, max); ; h = Math.min(h + 0.8 * k, max)) {
+      const f = fill(items, cols, h); if (f?.used === items.length) return f;
+      if (h >= max) return null;
+    }
+  }
+
+  function layout(r, factor, servings, z, photoH) {
+    const ops = [], add = (p, f) => ops.push([p, f]);
+    let page = 0, y = m1;
+
+    // Nagłówek: tytuł po lewej, zdjęcie lub ilustracja po prawej
+    const m = motif(r), ph = r.photo ? photoH * k : 25 * k, pw = r.photo ? ph * 1.45 : ph, tw = full - pw - 8 * k;
+    let ts = 27; font('Head', 'normal', ts); let title = wrap(r.title, tw);
+    while (title.length > (r.photo ? 3 : 2) && ts > 17) { ts -= 2; font('Head', 'normal', ts); title = wrap(r.title, tw); }
+    const tl = ts * k * PT * 1.08, meta = [r.category, servings ? portions(servings) : factor !== 1 ? `× ${String(factor).replace('.', ',')}` : null, r.minutes ? minutes(r.minutes) : null].filter(Boolean).join('   •   ');
+    const hh = title.length * tl + 6 * k, top = y + Math.max(0, (ph - hh) / 2);
+    add(0, async () => {
+      if (r.photo) { try { doc.addImage(await cover(r.photo, pw, ph, 3.5 * k), 'JPEG', W - m1 - pw, m1, pw, ph); } catch { /* bez zdjęcia */ } }
+      else { doc.setFillColor(...rgb(HEX[m.color])); doc.circle(W - m1 - ph / 2, m1 + ph / 2, ph / 2, 'F'); await put1(m.k, W - m1 - ph / 2 - 9.5 * k, m1 + ph / 2 - 9.5 * k, 19 * k, 5); }
+      font('Head', 'normal', ts); title.forEach((l, i) => doc.text(l, m1, top + tl * (i + 0.78)));
+      font('Text', 'normal', 10.5, SOFT); put(meta, m1, top + title.length * tl + 4.2 * k);
+    });
+    y += Math.max(ph, hh) + 5 * k;
+
+    const size = 10.5 * z, lh = size * k * PT * 1.3, base = lh * 0.74;
+    const heading = (t, w, before) => {
+      font('Text', 'bold', size * 1.08); const l = wrap(t, w);
+      return { h: l.length * lh * 1.08 + 0.6 * k, before, glue: true, draw: (x, at) => { font('Text', 'bold', size * 1.08, RIM); l.forEach((s, i) => doc.text(s, x, at + base + i * lh * 1.08)); } };
+    };
+    /** Rozkłada elementy na kolejne kartki; panel to kolorowe tło pod składnikami. */
+    const flow = (items, cols, w, x0, pad, panel) => {
+      for (let rest = items; rest.length;) {
+        const room = low - y - 2 * pad;
+        let f = room > 0 ? balance(rest, cols, room) : null;
+        if (!f) { f = room > 24 * k ? fill(rest, cols, room) : null; if (!f?.used) { page++; y = m1; if (page > 40) throw new Error('pdf'); continue; } }
+        const p = page, at = y;
+        if (panel) add(p, () => { doc.setFillColor(243, 247, 237); doc.roundedRect(m1, at, full, f.h + 2 * pad, 4 * k, 4 * k, 'F'); });
+        f.cols.forEach((c, i) => c.forEach(([it, dy]) => add(p, () => it.draw(x0 + i * (w + GAP), at + pad + dy))));
+        y += f.h + 2 * pad; rest = rest.slice(f.used);
+        if (rest.length) { page++; y = m1; }
+      }
+    };
+
+    // Składniki: ilość pogrubiona, nazwa płynie dalej w tym samym wierszu
+    if (r.ing.length) {
+      const pad = 4.5 * k, cols = r.ing.length > 5 ? 3 : 2, w = (full - 2 * pad - (cols - 1) * GAP) / cols;
+      const items = r.ing.map((line, i) => {
+        const p = parseIngredient(line); if (p.head) return heading(p.head, w, i ? 2.4 * k * z : 0);
+        const q = pdfText(amount(p, factor)); font('Text', 'bold', size); const qw = q ? doc.getTextWidth(q) + 1.3 * k : 0;
+        font('Text', 'normal', size);
+        const t = ['']; let left = w - qw; const inset = 3 * k;
+        for (const word of pdfText(p.name).split(' ')) {
+          const next = t.at(-1) ? t.at(-1) + ' ' + word : word;
+          if (doc.getTextWidth(next) <= left || (!t.at(-1) && t.length > 1)) t[t.length - 1] = next; else { t.push(word); left = w - inset; }
+        }
+        return { h: t.length * lh, before: 0.55 * k * z, draw: (x, at) => {
+          if (q) { font('Text', 'bold', size); doc.text(q, x, at + base); }
+          font('Text', 'normal', size); t.forEach((l, i) => l && doc.text(l, x + (i ? inset : qw), at + base + i * lh));
+        } };
+      });
+      // Grupy składników w całości w jednej kolumnie, o ile nie robi się przez to dużo wyżej
+      const whole = items.map((it, i) => ({ ...it, glue: i < items.length - 1 && !parseIngredient(r.ing[i + 1]).head }));
+      const loose = balance(items, cols, low - y - 2 * pad), tight = r.ing.some(l => parseIngredient(l).head) && balance(whole, cols, low - y - 2 * pad);
+      flow(tight && loose && tight.h < loose.h * 1.3 ? whole : items, cols, w, m1 + pad, pad, true);
+      y += 5.5 * k;
+    }
+
+    // Kroki i notatki
+    const w = (full - GAP) / 2, inset = 6.6 * k * Math.max(z, 0.9), items = [];
+    let n = 0;
+    for (const s of r.steps) {
+      const stage = stepHead(s); if (stage) { items.push(heading(stage, w, items.length ? 3 * k * z : 0)); continue; }
+      const no = String(++n), dot = rgb(HEX[['yolk', 'pink', 'lime', 'sky', 'tomato'][(n - 1) % 5]]);
+      font('Text', 'normal', size); const t = wrap(s, w - inset);
+      // Bardzo długi krok może przejść do następnej kolumny
+      for (let i = 0; i < t.length; i += 6) {
+        const part = t.slice(i, i + 6);
+        items.push({ h: part.length * lh, before: i ? 0 : 1.5 * k * z, draw: (x, at) => {
+          if (!i) { const c = at + lh / 2; doc.setFillColor(...dot); doc.circle(x + 2.3 * k, c, 2.3 * k, 'F'); font('Text', 'bold', 8); doc.text(no, x + 2.3 * k, c + 1 * k, { align: 'center' }); }
+          font('Text', 'normal', size); part.forEach((l, j) => doc.text(l, x + inset, at + base + j * lh));
+        } });
+      }
+    }
+    if (r.notes?.trim()) {
+      items.push(heading('Notatki', w, items.length ? 3 * k * z : 0));
+      for (const l of r.notes.split('\n').filter(l => l.trim())) {
+        font('Text', 'normal', size * 0.95); const t = wrap(l, w);
+        for (let i = 0; i < t.length; i += 6) { const part = t.slice(i, i + 6); items.push({ h: part.length * lh * 0.95, before: i ? 0 : 0.6 * k * z, draw: (x, at) => { font('Text', 'normal', size * 0.95, SOFT); part.forEach((s, j) => doc.text(s, x, at + base + j * lh * 0.95)); } }); }
+      }
+    }
+    flow(items, 2, w, m1, 0);
+    return { ops, pages: page + 1 };
+  }
+  function fit(r, factor, servings) {
+    const least = format === 'a5' ? 0.98 : 0.84; // poniżej tego druk robi się za drobny do czytania przy kuchence
+    let two, last;
+    for (const z of [1.2, 1.1, 1, 0.92, 0.84].filter(z => z >= least).concat(least === 0.98 ? 0.98 : []))
+      for (const ph of r.photo ? [58, 44, 34] : [0]) {
+        const l = last = layout(r, factor, servings, z, ph);
+        if (l.pages === 1) return l;
+        if (l.pages === 2 && z <= 1.1) two ||= l;
+      }
+    return two || last;
+  }
+
   for (const [n, { recipe: r, factor = 1, servings }] of list.entries()) {
     progress(`Składam ${n + 1} z ${list.length}`);
     if (n || book) doc.addPage();
     const startPage = doc.getNumberOfPages(); starts.push(startPage);
-    let y = M + 4 * k;
-    if (r.photo) {
-      const h = 74 * k;
-      try { doc.addImage(await cover(r.photo, W - 2 * M, h, 4 * k), 'JPEG', M, M - 4 * k, W - 2 * M, h); y = M - 4 * k + h + 15 * k; } catch { /* bez zdjęcia */ }
-    }
-    // Bez zdjęcia: ilustracja na kolorowym kole przy tytule
-    const m = motif(r), bare = y < M + 10 * k, tw = W - 2 * M - (bare ? 46 * k : 0);
-    if (bare) { doc.setFillColor(...rgb(HEX[m.color])); doc.circle(W - M - 19 * k, M + 13 * k, 19 * k, 'F'); await put1(m.k, W - M - 33 * k, M - 1 * k, 28 * k, 5); y += 5 * k; }
-    font('Head', 'normal', 30);
-    for (const l of wrap(r.title, tw)) { put(l, M, y); y += 30 * k * PT * 1.06; }
-    const meta = [r.category, servings ? portions(servings) : factor !== 1 ? `× ${String(factor).replace('.', ',')}` : null, r.minutes ? minutes(r.minutes) : null].filter(Boolean).join('   •   ');
-    font('Text', 'normal', 10.5, SOFT); put(meta, M, y - 1.5 * k); y += 5 * k; if (bare) y = Math.max(y, M + 37 * k);
-    y += 5 * k;
-
-    // Dwie niezależne kolumny; każda sama przechodzi na następną stronę
-    const colW = 56 * k, gap = 10 * k, x2 = M + colW + gap, w2 = W - M - x2, top2 = M + 6 * k;
-    const column = () => { let p = startPage, cy = y; return {
-      room(h) { doc.setPage(p); if (cy + h > bottom) { p++; if (p > doc.getNumberOfPages()) doc.addPage(); doc.setPage(p); cy = top2; } return cy; },
-      down(h) { cy += h; } }; };
-    const L = column();
-    font('Head', 'normal', 16); put('Składniki', M, L.room(5)); L.down(7 * k);
-    for (const line of r.ing) {
-      const p = parseIngredient(line);
-      if (p.head) { L.down(2 * k); const at = L.room(12 * k); font('Text', 'bold', 11); put(p.head, M, at); L.down(6 * k); continue; }
-      // Ilość pogrubiona, nazwa płynie dalej w tym samym wierszu
-      const q = pdfText(amount(p, factor)), lh = 5.1 * k;
-      font('Text', 'bold', 11); const qw = q ? doc.getTextWidth(q) + 1.8 * k : 0;
-      font('Text', 'normal', 11);
-      const words = pdfText(p.name).split(' '), t = ['']; let room = colW - qw;
-      for (const w of words) {
-        const next = t.at(-1) ? t.at(-1) + ' ' + w : w;
-        if (doc.getTextWidth(next) <= room || (!t.at(-1) && t.length > 1)) t[t.length - 1] = next; else { t.push(w); room = colW; }
-      }
-      const h = t.length * lh;
-      let at = L.room(h);
-      if (q) { font('Text', 'bold', 11); put(q, M, at); }
-      font('Text', 'normal', 11);
-      t.forEach((l, i) => { if (l) doc.text(l, M + (i ? 0 : qw), at); at += lh; });
-      doc.setDrawColor(...LINE); doc.setLineWidth(0.2); doc.line(M, at - lh + 2 * k, M + colW, at - lh + 2 * k);
-      L.down(h + 2.4 * k);
-    }
-    const R = column();
-    font('Head', 'normal', 16); put('Przygotowanie', x2, R.room(5)); R.down(8 * k);
-    const lh = 6 * k;
-    let i = -1, first = true;
-    for (const s of r.steps) {
-      const stage = stepHead(s);
-      if (stage) { if (!first) R.down(2 * k); font('Text', 'bold', 12.5); const t = wrap(stage, w2); R.room((t.length + 2) * lh); for (const l of t) { put(l, x2, R.room(lh)); R.down(lh); } R.down(1.5 * k); first = false; continue; }
-      i++; first = false;
-      font('Text', 'normal', 12); const t = wrap(s, w2 - 11 * k);
-      const at = R.room(Math.min(t.length, 3) * lh);
-      doc.setFillColor(...rgb(HEX[['yolk', 'pink', 'lime', 'sky', 'tomato'][i % 5]])); doc.circle(x2 + 3.6 * k, at - 1.4 * k, 3.7 * k, 'F');
-      font('Head', 'normal', 11.5); put(String(i + 1), x2 + 3.6 * k, at + 0.05 * k, { align: 'center' });
-      font('Text', 'normal', 12);
-      for (const l of t) { put(l, x2 + 11 * k, R.room(lh)); R.down(lh); }
-      R.down(4 * k);
-    }
-    if (r.notes) {
-      font('Text', 'normal', 10, SOFT); const t = r.notes.split('\n').filter(l => l.trim()).flatMap(l => wrap(l, w2 - 11 * k));
-      R.down(1 * k); R.room(Math.min(t.length + 1, 4) * 5 * k);
-      font('Text', 'bold', 10, SOFT); put('Notatki', x2 + 11 * k, R.room(5 * k)); R.down(5 * k); font('Text', 'normal', 10, SOFT);
-      for (const l of t) { put(l, x2 + 11 * k, R.room(5 * k)); R.down(5 * k); }
-    }
+    const { ops, pages } = fit(r, factor, servings);
+    for (let p = 1; p < pages; p++) doc.addPage();
+    for (const [p, draw] of ops) { doc.setPage(startPage + p); await draw(); }
     for (let p = startPage; p <= doc.getNumberOfPages(); p++) owner[p] = r.title;
     doc.setPage(doc.getNumberOfPages());
   }
@@ -154,7 +221,7 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
   for (const [p, t] of Object.entries(owner)) {
     if (total === 1) break;
     doc.setPage(+p); font('Text', 'normal', 9, SOFT);
-    put(wrap(t, W - 2 * M - 20)[0], M, H - 10 * k); put(p, W - M, H - 10 * k, { align: 'right' });
+    put(wrap(t, W - 2 * M - 20)[0], m1, H - 8 * k); put(p, W - m1, H - 8 * k, { align: 'right' });
   }
   return doc.output('blob');
 }
