@@ -1,9 +1,9 @@
 // Po każdej zmianie plików aplikacji podbij numer wersji.
-const CACHE = 'przepisy-v1';
+const CACHE = 'przepisy-v2';
 // Duże, niezmienne biblioteki pobierane dopiero przy pierwszym użyciu. Zmień numer po ich podmianie.
 const LIBS = 'przepisy-biblioteki-1';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parse.js', 'read.js', 'pdf.js', 'manifest.webmanifest',
-  'fonts/figtree.woff2', 'fonts/youngserif.woff2', 'fonts/youngserif.ttf', 'fonts/figtree-400.ttf', 'fonts/figtree-700.ttf',
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parse.js', 'layout.js', 'food.js', 'read.js', 'pdf.js', 'manifest.webmanifest',
+  'fonts/figtree.woff2', 'fonts/bricolage.woff2', 'fonts/bricolage.ttf', 'fonts/figtree-400.ttf', 'fonts/figtree-700.ttf',
   'ikona-180.png', 'ikona-192.png', 'ikona-512.png'];
 
 self.addEventListener('install', e => {

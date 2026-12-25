@@ -1,5 +1,6 @@
 /* Odczytywanie przepisów ze zdjęć, linków i tekstu.
    Bez klucza: OCR w telefonie (Tesseract). Z kluczem: Claude, zapytania idą prosto do api.anthropic.com. */
+import { layout } from './layout.js';
 import { CATEGORIES, parseText, fromHtml, guessCategory } from './parse.js';
 
 export const MODELS = { 'claude-opus-5-6': 'Dokładny', 'claude-haiku-5-5': 'Oszczędny' };
@@ -90,8 +91,8 @@ async function ask(content, { key, model, tools }) {
 /* ---------- Zdjęcia i zrzuty ekranu ---------- */
 export async function fromImages(files, ai, progress) {
   const imgs = await Promise.all(files.map(loadImage));
-  const canvases = imgs.map(fitted);
   if (ai.key) {
+    const canvases = imgs.map(fitted);
     progress('Claude czyta przepis…');
     const content = canvases.flatMap((c, i) => [
       { type: 'text', text: `Obraz ${i + 1}, ${c.width}×${c.height} px:` },
@@ -107,13 +108,40 @@ export async function fromImages(files, ai, progress) {
     }
     return r;
   }
-  const text = await ocr(canvases, progress);
+  const text = await ocr(imgs, progress);
   if (text.replace(/\P{L}/gu, '').length < 20) throw new ReadError('Nie widać tu tekstu. Zrób ostrzejsze zdjęcie w dobrym świetle.');
   const r = parseText(text);
   return { ...r, category: guessCategory(r.title), raw: text };
 }
 
-async function ocr(canvases, progress) {
+/** Przygotowuje obraz do OCR: stała wielkość liter, usunięte linie tabel i ramki, które gubią czytnik. */
+function forOcr(img) {
+  const W0 = img.naturalWidth, H0 = img.naturalHeight, k = Math.min(2.2, 2700 / Math.max(W0, H0)), c = draw(img, W0 * k, H0 * k);
+  const w = c.width, h = c.height, ctx = c.getContext('2d', { willReadFrequently: true }), im = ctx.getImageData(0, 0, w, h), d = im.data, n = w * h;
+  const g = new Uint8Array(n); for (let i = 0; i < n; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+  // Średnia lokalna z obrazu sumowego
+  const S = new Float64Array((w + 1) * (h + 1)); for (let y = 0; y < h; y++) { let r = 0; for (let x = 0; x < w; x++) { r += g[y * w + x]; S[(y + 1) * (w + 1) + x + 1] = S[y * (w + 1) + x + 1] + r; } }
+  const R = 24, mean = (x, y) => { const a = Math.max(0, x - R), b = Math.min(w, x + R + 1), e = Math.max(0, y - R), f = Math.min(h, y + R + 1); return (S[f * (w + 1) + b] - S[e * (w + 1) + b] - S[f * (w + 1) + a] + S[e * (w + 1) + a]) / ((b - a) * (f - e)); };
+  const ink = new Uint8Array(n); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (g[y * w + x] < mean(x, y) * 0.86) ink[y * w + x] = 1;
+  // Spójne plamy tuszu; długie i puste w środku to linie, nie litery
+  const stack = new Int32Array(n), big = Math.min(w, h) * 0.13;
+  for (let s = 0; s < n; s++) {
+    if (ink[s] !== 1) continue;
+    let top = 0, tail = 0, x0 = w, x1 = 0, y0 = h, y1 = 0; stack[tail++] = s; ink[s] = 2;
+    while (top < tail) {
+      const p = stack[top++], x = p % w, y = (p / w) | 0;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < w && Y < h && ink[Y * w + X] === 1) { ink[Y * w + X] = 2; stack[tail++] = Y * w + X; } }
+    }
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (Math.max(bw, bh) < big || tail > Math.max(bw, bh) * 14 + bw * bh * 0.04) continue;
+    for (let i = 0; i < tail; i++) { const x = stack[i] % w, y = (stack[i] / w) | 0, v = Math.min(255, mean(x, y) * 1.06); for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < w && Y < h) { const q = (Y * w + X) * 4; d[q] = d[q + 1] = d[q + 2] = v; } } }
+  }
+  ctx.putImageData(im, 0, 0);
+  return c;
+}
+
+async function ocr(imgs, progress) {
   progress('Przygotowuję czytnik…');
   const base = new URL('vendor/ocr/', import.meta.url).href;
   let w;
@@ -122,10 +150,15 @@ async function ocr(canvases, progress) {
     let page = 0;
     w = await T.createWorker('pol', 1, {
       workerPath: base + 'worker.min.js', corePath: base + 'tesseract-core-simd-lstm.wasm.js', langPath: base.slice(0, -1), workerBlobURL: false,
-      logger: m => m.status === 'recognizing text' && progress(`Czytam zdjęcie${canvases.length > 1 ? ` ${page} z ${canvases.length}` : ''}: ${Math.round(m.progress * 100)}%`)
+      logger: m => m.status === 'recognizing text' && progress(`Czytam zdjęcie${imgs.length > 1 ? ` ${page} z ${imgs.length}` : ''}: ${Math.round(m.progress * 100)}%`)
     });
+    await w.setParameters({ tessedit_pageseg_mode: '3' });
     let out = '';
-    for (const c of canvases) { page++; out += (await w.recognize(c)).data.text + '\n'; }
+    for (const img of imgs) {
+      page++;
+      const { data } = await w.recognize(forOcr(img), {}, { blocks: true, text: false });
+      out += layout((data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines.map(l => l.words.map(x => ({ t: x.text, x0: x.bbox.x0, y0: x.bbox.y0, x1: x.bbox.x1, y1: x.bbox.y1, c: x.confidence })))))) + '\n\n';
+    }
     return out;
   } catch { throw new ReadError('Czytnik zdjęć się nie uruchomił. Przy pierwszym użyciu potrzebny jest internet.'); }
   finally { w?.terminate(); }

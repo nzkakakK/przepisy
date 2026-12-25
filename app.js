@@ -1,4 +1,5 @@
 import { CATEGORIES, parseIngredient, amount, portions, minutes, stepIngredients, timers, fold, tidy } from './parse.js';
+import { food, motif, catFood, foods } from './food.js';
 import { MODELS, ReadError, photo, fromImages, fromLink, fromText, cleanUrl } from './read.js';
 
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -51,9 +52,8 @@ const ai = () => ({ key: setting('klucz'), model: MODELS[setting('model')] ? set
 let query = '', cat = '';
 const scale = {}, ticked = {};
 const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches, iOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
-const HUE = Object.fromEntries(CATEGORIES.map((c, i) => [c, ['yolk', 'tomato', 'cobalt', 'dill', 'yolk', 'berry', 'cobalt', 'dill', 'tomato', 'cobalt'][i]]));
-const plate = r => `<span class="plate ${HUE[r.category]}" aria-hidden="true"><b>${esc((r.title.match(/\p{L}/u) || ['?'])[0].toUpperCase())}</b></span>`;
-const pic = r => r.photo ? `<img src="${r.photo}" alt="" loading="lazy" decoding="async">` : plate(r);
+const tile = r => { const m = motif(r); return `<span class="tile ${m.color}">${food(m.k)}</span>`; };
+const pic = r => r.photo ? `<img src="${r.photo}" alt="" loading="lazy" decoding="async">` : tile(r);
 const meta = r => [r.minutes && minutes(r.minutes), r.servings && portions(r.servings)].filter(Boolean).join(', ') || r.category;
 
 function cards() {
@@ -67,13 +67,13 @@ function home() {
   if (cat && !used.includes(cat)) cat = '';
   const install = iOS && !standalone ? `<div class="note"><strong>Najpierw dodaj aplikację do ekranu początkowego.</strong> W Safari wybierz Udostępnij, a potem „Do ekranu początkowego”. Przepisy zapisane w Safari nie przejdą do aplikacji z ikony.</div>` : '';
   view.className = 'home';
-  view.innerHTML = `<header class="top"><h1>Książka kucharska</h1>
+  view.innerHTML = `<div class="band"><header class="top"><h1>Co dziś gotujemy?</h1>
     ${recipes.length ? `<button class="round" data-act="book" aria-label="Książka do druku (PDF)">${icon(I.book)}</button>` : ''}
-    <button class="round" data-act="settings" aria-label="Ustawienia">${icon(I.gear)}</button></header>${install}
+    <button class="round" data-act="settings" aria-label="Ustawienia">${icon(I.gear)}</button></header><div class="parade" aria-hidden="true">${['pizza', 'avocado', 'burger', 'pasta', 'fries', 'broccoli'].map(food).join('')}</div></div>${install}
     ${recipes.length ? `<label class="search">${icon(I.search)}<input id="q" type="search" placeholder="Szukaj nazwy lub składnika" value="${esc(query)}" enterkeyhint="search" autocomplete="off"></label>
-    ${used.length > 1 ? `<div class="chips">${['', ...used].map(c => `<button data-act="cat" data-v="${c}" aria-pressed="${c === cat}">${c || 'Wszystkie'}</button>`).join('')}</div>` : ''}
+    ${used.length > 1 ? `<div class="chips">${['', ...used].map(c => `<button data-act="cat" data-v="${c}" aria-pressed="${c === cat}">${c ? food(catFood(c)) : ''}${c || 'Wszystkie'}</button>`).join('')}</div>` : ''}
     <div class="grid" id="grid">${cards()}</div>`
-    : `<div class="empty"><span class="plate cobalt" aria-hidden="true">${icon(I.book)}</span><h2>Dodaj pierwszy przepis</h2>
+    : `<div class="empty"><h2>Dodaj pierwszy przepis</h2>
       <p class="soft">Zrób zdjęcie kartki lub strony z książki, wybierz zrzut ekranu albo wklej link. Aplikacja sama wypełni składniki i kroki.</p>
       <button class="btn" data-act="sample">Pokaż na przykładzie</button></div>`}`;
   dock.innerHTML = `<button class="btn main" data-act="add">${icon(I.plus)}Dodaj przepis</button>`;
@@ -98,7 +98,7 @@ function recipe(r) {
   const base = r.servings, max = base ? Math.max(12, base * 3) : 4, val = scale[r.id] ?? (base || 1), [a, b] = scaleText(r), scalable = r.ing.some(l => parseIngredient(l).qty != null);
   view.className = 'recipe';
   view.innerHTML = `<header class="bar"><a class="round" href="#" data-act="home" aria-label="Wróć do listy">${icon(I.back)}</a><button class="round" data-act="menu" aria-label="Więcej">${icon(I.dots)}</button></header>
-    <div class="hero${r.photo ? '' : ' bare'}">${pic(r)}</div>
+    <div class="hero${r.photo ? '' : ' bare ' + motif(r).color}">${pic(r)}</div>
     <div class="body"><h1>${typo(r.title)}</h1><p class="soft meta">${[r.category, r.minutes && minutes(r.minutes)].filter(Boolean).map(esc).join(', ')}</p>
     ${r.ing.length ? `<section><h2>Składniki</h2>${scalable ? `<div class="scale"><div><strong id="sv" class="num">${a}</strong><small id="sf">${b}</small></div>
       <button class="round" data-act="scale" data-d="-1" aria-label="Mniej">${icon('M6 12h12')}</button><button class="round" data-act="scale" data-d="1" aria-label="Więcej porcji">${icon(I.plus)}</button>
@@ -135,13 +135,17 @@ async function keepAwake(on) {
   try { if (on) { wake ||= await navigator.wakeLock?.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } else { await wake?.release(); wake = null; } } catch { wake = null; }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cook.open) keepAwake(true); });
+const STEP_COLORS = ['yolk', 'pink', 'lime', 'sky', 'tomato'];
 function openCook(i) { cooking = current(); step = i; if (!cooking) return; drawCook(); if (!cook.open) cook.showModal(); keepAwake(true); }
+/** Ilustracja kroku: rozpoznany składnik albo motyw przepisu. */
+const stepFood = (used, r) => [['egg', /^jaj/], ['tomato', /pomidor|papryk/], ['broccoli', /broku|warzyw/], ['avocado', /awokad/], ['fish', /ryb|losos|dorsz/], ['pasta', /makaron|spaghetti/], ['fries', /ziemniak/], ['bread', /chleb|bulk/]].find(([, re]) => used.some(p => re.test(fold(p.name))))?.[0] || motif(r).k;
 function drawCook(dir = 0) {
   const r = cooking, n = r.steps.length, s = r.steps[step], f = factorOf(r), used = stepIngredients(s, r.ing.map(parseIngredient));
   const fixed = Math.abs(f - 1) > 0.001 && /\d\s*(?:g|dag|kg|ml|l|szkl|łyż|szt)/i.test(s);
+  cook.className = STEP_COLORS[step % STEP_COLORS.length];
   cook.innerHTML = `<div class="cook"><header><button class="round" data-act="endcook" aria-label="Zamknij gotowanie">${icon(I.close)}</button><strong>${esc(r.title)}</strong></header>
     <nav class="dots" aria-label="Kroki">${r.steps.map((_, i) => `<button data-act="goto" data-i="${i}" class="${i < step ? 'done' : ''}" ${i === step ? 'aria-current="step"' : ''} aria-label="Krok ${i + 1}"></button>`).join('')}</nav>
-    <div class="now ${dir > 0 ? 'fwd' : dir < 0 ? 'rev' : ''}" tabindex="-1"><p class="count">Krok ${step + 1} z ${n}</p><p class="say ${s.length > 260 ? 'long' : s.length > 130 ? 'mid' : ''}">${typo(s)}</p>
+    <div class="now ${dir > 0 ? 'fwd' : dir < 0 ? 'rev' : ''}" tabindex="-1"><div class="count"><span>Krok ${step + 1} z ${n}</span>${food(used.length ? stepFood(used, r) : motif(r).k)}</div><p class="say ${s.length > 260 ? 'long' : s.length > 130 ? 'mid' : ''}">${typo(s)}</p>
       ${timers(s).map(t => `<button class="timer" data-act="timer" data-s="${t.sec}">${icon(I.clock)}Minutnik ${t.label}</button>`).join('')}
       ${used.length ? `<div class="need">${used.map(p => `<div><span>${esc(p.name)}</span><b>${esc(amount(p, f))}</b></div>`).join('')}</div>` : ''}
       ${fixed ? `<p class="warn">Tekst kroku podaje ilości z oryginału. Przeliczone na ${r.servings ? esc(portions(scale[r.id])) : times(f) + ' × przepis'} są na liście składników.</p>` : ''}</div>
@@ -228,7 +232,7 @@ let busy = false, job = 0;
 async function read(work, retry) {
   const id = ++job; busy = true;
   const progress = m => { if (id === job && $('#prog')) $('#prog').textContent = m; };
-  openSheet('Odczytuję przepis', `<div class="wait"><span class="plate cobalt spin" aria-hidden="true"></span><p id="prog" role="status">Chwileczkę…</p><button class="btn" data-act="abort">Anuluj</button></div>`);
+  openSheet('Odczytuję przepis', `<div class="wait"><div class="juggle" aria-hidden="true">${['tomato', 'pizza', 'broccoli'].map(food).join('')}</div><p id="prog" role="status">Chwileczkę…</p><button class="btn" data-act="abort">Anuluj</button></div>`);
   try {
     const r = await work(progress);
     if (id !== job) return;
@@ -261,7 +265,7 @@ function editor(r = {}, fromScan) {
   draft = { ...r }; dirty = !!fromScan;
   scanUrls.forEach(URL.revokeObjectURL); scanUrls = (r.scans || []).map(f => URL.createObjectURL(f));
   full.innerHTML = `<form data-form="recipe" novalidate><header class="fbar"><button type="button" class="ln" data-act="cancel">Anuluj</button><strong>${r.id ? 'Edycja' : 'Nowy przepis'}</strong><button class="ln b">Zapisz</button></header>
-    <div class="fbody">${fromScan ? '<p class="note">Sprawdź, czy wszystko się zgadza, i popraw, co trzeba.</p>' : ''}
+    <div class="fbody">${fromScan ? `<p class="note">Sprawdź, czy wszystko się zgadza, i popraw, co trzeba.${r.doubt?.length ? `<br><strong>Niepewne ilości:</strong> ${r.doubt.map(esc).join(', ')}` : ''}</p>` : ''}
     ${scanUrls.length ? `<details class="scans"><summary>Pokaż źródło</summary>${scanUrls.map(u => `<img src="${u}" alt="Zdjęcie źródłowe">`).join('')}</details>` : ''}
     <div id="cover"></div>
     <label class="f">Nazwa<input name="title" value="${esc(r.title)}" maxlength="160" autocomplete="off"></label>
@@ -309,7 +313,7 @@ function onePdf(r) {
 }
 async function runPdf(list, opt, name) {
   busy = true; const id = ++job;
-  openSheet('Przygotowuję PDF', `<div class="wait"><span class="plate cobalt spin" aria-hidden="true"></span><p id="prog" role="status">Chwileczkę…</p></div>`);
+  openSheet('Przygotowuję PDF', `<div class="wait"><div class="juggle" aria-hidden="true">${['tomato', 'pizza', 'broccoli'].map(food).join('')}</div><p id="prog" role="status">Chwileczkę…</p></div>`);
   try {
     const { makePdf } = await import('./pdf.js');
     const blob = await makePdf(list, opt, m => { if ($('#prog')) $('#prog').textContent = m; });
