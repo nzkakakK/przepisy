@@ -31,7 +31,7 @@ export async function photo(src, crop) {
 /** Obraz do wysłania: wystarczająco duży na drobny druk, a nie za ciężki dla telefonu. */
 function fitted(img) {
   const w = img.naturalWidth, h = img.naturalHeight;
-  const k = Math.min(1, 2560 / Math.max(w, h));
+  const k = Math.min(1, 2200 / Math.max(w, h));
   return draw(img, w * k, h * k);
 }
 
@@ -60,28 +60,43 @@ const RULES = `Odczytaj przepis kulinarny i zwróć go po polsku. Przepis w inny
 
 /** Powód, dla którego Gemini nie przeczytał; wtedy czyta zwykły czytnik, a powód widać w formularzu. */
 class GeminiError extends Error {}
-async function call(path, key, body, ms = 90000) {
-  let res, d;
+/* Odpowiedź przychodzi kawałkami: iPhone zrywa połączenie, w którym przez minutę nic nie płynie.
+   Czas liczy się więc od ostatniego kawałka, nie od początku. */
+async function call(path, key, body, ms = 50000) {
+  const stop = new AbortController();
+  let res, d, timer, late = false;
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => { late = true; stop.abort(); }, ms); };
   try {
-    res = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'x-goog-api-key': key, ...(body && { 'content-type': 'application/json' }) }, body: body && JSON.stringify(body), credentials: 'omit', signal: AbortSignal.timeout(ms) });
-    d = await res.json();
-  } catch { throw new GeminiError(navigator.onLine ? 'Gemini nie odpowiedział.' : 'Nie ma internetu.'); }
+    wait();
+    res = await fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'x-goog-api-key': key, ...(body && { 'content-type': 'application/json' }) }, body: body && JSON.stringify(body), credentials: 'omit', signal: stop.signal });
+    let raw = '';
+    for (const rd = res.body.getReader(), dec = new TextDecoder(); ;) { const { done, value } = await rd.read(); raw += dec.decode(value, { stream: !done }); if (done) break; wait(); }
+    if (res.ok && body) d = raw.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => JSON.parse(l.slice(5)));
+    else { try { d = JSON.parse(raw); } catch { d = {}; } if (Array.isArray(d)) d = d[0] || {}; }
+  } catch (x) {
+    const e = new GeminiError(!navigator.onLine ? 'Nie ma internetu.' : late ? 'Gemini odpowiadał za długo.' : `Połączenie z Gemini zostało przerwane (${x.name}).`);
+    e.next = navigator.onLine; throw e;
+  } finally { clearTimeout(timer); }
   if (res.ok) return d;
   const why = JSON.stringify(d.error || ''), e = new GeminiError(/API_KEY|API key/i.test(why) || res.status === 401 ? 'Klucz Gemini jest nieprawidłowy. Wklej go ponownie w ustawieniach.'
-    : /location is not supported/i.test(why) ? 'Google nie udostępnia tu darmowego Gemini.' : res.status === 429 ? 'Darmowy limit Gemini na razie się skończył.' : res.status === 403 ? 'Google odmówił dostępu temu kluczowi.' : 'Gemini chwilowo nie działa.');
-  e.next = res.status === 429 || res.status === 404 || res.status >= 500; // inny model może zadziałać
+    : /location is not supported/i.test(why) ? 'Google nie udostępnia tu darmowego Gemini.' : res.status === 429 ? 'Darmowy limit Gemini na razie się skończył.' : res.status === 403 ? 'Google odmówił dostępu temu kluczowi.' : `Gemini chwilowo nie działa (błąd ${res.status}).`);
+  const fatal = /API_KEY|API key|location is not supported/i.test(why) || [401, 403].includes(res.status);
+  e.next = !fatal; // inny model może zadziałać
   throw e;
 }
 /** Sprawdza klucz bez zużywania limitu. Zwraca komunikat błędu albo null. */
 export async function checkKey(key) { try { await call('?pageSize=1', key, null, 20000); return null; } catch (e) { return e.message; } }
 
-async function ask(parts, key) {
+async function ask(parts, key, progress) {
   let err;
-  for (const m of GEMINI) {
+  for (const [i, m] of GEMINI.entries()) {
+    if (i) progress('Próbuję jeszcze raz…');
     try {
-      const d = await call(`/${m}:generateContent`, key, { contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json', responseSchema: SCHEMA } }), c = d.candidates?.[0];
-      let r; try { r = JSON.parse(c.content.parts.filter(p => !p.thought).map(p => p.text || '').join('')); } catch { r = null; }
-      if (!r || c.finishReason !== 'STOP') { err = new GeminiError('Gemini nie odczytał całego przepisu.'); continue; }
+      // Przepisywanie nie wymaga długiego namysłu. Ostatnia próba idzie bez tego ustawienia, na wypadek gdyby model go nie znał.
+      const generationConfig = { responseMimeType: 'application/json', responseSchema: SCHEMA, ...(i < 2 && { thinkingConfig: { thinkingLevel: 'LOW' } }) };
+      const all = (await call(`/${m}:streamGenerateContent?alt=sse`, key, { contents: [{ role: 'user', parts }], generationConfig })).map(d => d.candidates?.[0]).filter(Boolean);
+      let r; try { r = JSON.parse(all.flatMap(c => c.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('')); } catch { r = null; }
+      if (!r || !all.some(c => c.finishReason === 'STOP')) { err = new GeminiError('Gemini nie odczytał całego przepisu.'); continue; }
       if (!r.found || (!r.ingredients?.length && !r.steps?.length)) return null;
       const ing = r.ingredients || [];
       return { title: r.title, category: r.category, servings: r.servings, minutes: r.minutes, ing, steps: r.steps || [], notes: r.notes || '', doubt: ing.filter(l => l.includes('[?]')), box: r.photo };
@@ -105,9 +120,9 @@ export async function fromImages(files, key, progress) {
 async function imagesByGemini(imgs, key, progress) {
   progress('Gemini czyta przepis…');
   const canvases = imgs.map(fitted);
-  const parts = canvases.flatMap((c, i) => [{ text: `Obraz ${i + 1}:` }, { inlineData: { mimeType: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.9).split(',')[1] } }]);
+  const parts = canvases.flatMap((c, i) => [{ text: `Obraz ${i + 1}:` }, { inlineData: { mimeType: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.85).split(',')[1] } }]);
   parts.push({ text: `${RULES}\n- Obrazy to kolejne części jednego przepisu.\n- photo: jeśli na którymś obrazie widać fotografię gotowej potrawy, podaj numer obrazu i box_2d samej fotografii jako [ymin, xmin, ymax, xmax] w skali 0–1000 (bez tekstu i elementów interfejsu). W przeciwnym razie null.` });
-  const r = await ask(parts, key);
+  const r = await ask(parts, key, progress);
   if (!r) throw new ReadError('Na tym zdjęciu nie widać przepisu.');
   const c = canvases[r.box?.image - 1], b = r.box?.box_2d;
   if (c && b?.length === 4) {
@@ -261,7 +276,7 @@ export async function fromLink(url, key, progress) {
   }
   try { text = (await (await get(viaJina(url))).text()).slice(0, 60000); } catch { /* komunikat niżej */ }
   if (text) {
-    const r = await either(key, () => { progress('Gemini czyta stronę…'); return ask([{ text: `<zrodlo>\n${text}\n</zrodlo>\n\n${RULES}\n- photo: zawsze null.` }], key); }, () => {
+    const r = await either(key, () => { progress('Gemini czyta stronę…'); return ask([{ text: `<zrodlo>\n${text}\n</zrodlo>\n\n${RULES}\n- photo: zawsze null.` }], key, progress); }, () => {
       const title = text.match(/^Title:\s*(.+)$/m)?.[1];
       const p = parseText(text.replace(/^[\s\S]*?Markdown Content:\s*/, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1'));
       return { ...p, title: title || p.title, category: guessCategory(title || p.title), weak: p.ing.length < 2 || !p.steps.length };
@@ -279,7 +294,7 @@ async function remotePhoto(src, page) {
 
 /* ---------- Wklejony tekst ---------- */
 export async function fromText(text, key, progress) {
-  const r = await either(key, () => { progress('Gemini porządkuje tekst…'); return ask([{ text: `<zrodlo>\n${text}\n</zrodlo>\n\n${RULES}\n- photo: zawsze null.` }], key); },
+  const r = await either(key, () => { progress('Gemini porządkuje tekst…'); return ask([{ text: `<zrodlo>\n${text}\n</zrodlo>\n\n${RULES}\n- photo: zawsze null.` }], key, progress); },
     () => { const p = parseText(text); return { ...p, category: guessCategory(p.title) }; });
   if (!r) throw new ReadError('W tym tekście nie ma przepisu.');
   return r;

@@ -1,5 +1,5 @@
 // Po każdej zmianie plików aplikacji podbij numer wersji.
-const CACHE = 'przepisy-v6';
+const CACHE = 'przepisy-v7';
 // Duże, niezmienne biblioteki pobierane dopiero przy pierwszym użyciu. Zmień numer po ich podmianie.
 const LIBS = 'przepisy-biblioteki-1';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'parse.js', 'layout.js', 'food.js', 'read.js', 'pdf.js', 'manifest.webmanifest',
