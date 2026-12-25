@@ -18,7 +18,7 @@ const I = {
 };
 
 /** Numer zgodny z CACHE w sw.js. */
-const VERSION = 10;
+const VERSION = 11;
 
 /* ---------- Dane (IndexedDB tego urządzenia) ---------- */
 let recipes = [];
