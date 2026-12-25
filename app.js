@@ -1,4 +1,4 @@
-import { CATEGORIES, parseIngredient, amount, portions, minutes, planIngredients, timers, fold, tidy, stepHead } from './parse.js';
+import { CATEGORIES, guessCategory, PACES, guessPace, parseIngredient, amount, portions, planIngredients, timers, fold, tidy, stepHead } from './parse.js';
 import { food, motif, catFood, foods } from './food.js';
 import { checkKey, ReadError, photo, page, fromImages, fromLink, fromText, cleanUrl } from './read.js';
 
@@ -14,11 +14,11 @@ const I = {
   people: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 19c0-3.200 2.300-5 5.500-5s5.500 1.800 5.500 5M15.500 5.300a3 3 0 0 1 0 5.400M17 14.300c2.200.6 3.500 2.300 3.500 4.700',
   camera: 'M4 8h4l1.5-2.5h5L16 8h4v11H4zM12 10a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4', link: 'M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1',
   text: 'M5 6h14M5 10h14M5 14h14M5 18h8', pen: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', dots: 'M5 12h.01M12 12h.01M19 12h.01', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4l3 2',
-  check: 'M5 12.500l4.5 4.500L19 7.5', trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', up: 'M12 15V4M8 8l4-4 4 4M5 13v7h14v-7', flame: 'M12 3c1 4 5 5.5 5 10.500a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 1.7 2C11 9 10.5 6 12 3z'
+  funnel: 'M4 6h16M7 12h10M10 18h4', check: 'M5 12.500l4.5 4.500L19 7.5', trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13', up: 'M12 15V4M8 8l4-4 4 4M5 13v7h14v-7', flame: 'M12 3c1 4 5 5.5 5 10.500a5 5 0 0 1-10 0c0-2 1-3 2-4 .3 1.5 1 2 1.7 2C11 9 10.5 6 12 3z'
 };
 
 /** Numer zgodny z CACHE w sw.js. */
-const VERSION = 9;
+const VERSION = 10;
 
 /* ---------- Dane (IndexedDB tego urządzenia) ---------- */
 let recipes = [];
@@ -60,7 +60,7 @@ function clean(r) {
   const list = (a, n) => (Array.isArray(a) ? a : []).map(x => text(x, n).trim()).filter(Boolean).slice(0, 200);
   return {
     id: text(r.id || uid(), 40), created: +r.created || Date.now(), title: text(r.title, 160).trim(), category: CATEGORIES.includes(r.category) ? r.category : 'Inne',
-    servings: posInt(r.servings, 100), minutes: posInt(r.minutes, 14400), ing: list(r.ing, 300), steps: list(r.steps, 4000), notes: text(r.notes, 4000).trim(),
+    servings: posInt(r.servings, 100), minutes: posInt(r.minutes, 14400), pace: PACES[r.pace] ? r.pace : guessPace({ ...r, steps: list(r.steps, 4000) }), ing: list(r.ing, 300), steps: list(r.steps, 4000), notes: text(r.notes, 4000).trim(),
     photo: JPEG.test(r.photo) ? r.photo : null, url: /^https?:\/\//.test(r.url) ? text(r.url, 2000) : null
   };
 }
@@ -69,29 +69,39 @@ const setting = (k, v) => { try { if (v === undefined) return localStorage.getIt
 const ai = () => setting('gemini');
 
 /* ---------- Lista ---------- */
-let query = '', cat = '';
+let query = '', cat = '', tempo = '';
 const scale = {}, ticked = {};
 const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches, iOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
-const tile = r => { const m = motif(r); return `<span class="tile ${m.color}">${food(m.k)}</span>`; };
+const tile = r => `<span class="tile">${food(motif(r))}</span>`;
 const pic = r => r.photo ? `<img src="${r.photo}" alt="" loading="lazy" decoding="async">` : tile(r);
-const meta = r => [r.minutes && minutes(r.minutes), r.servings && portions(r.servings)].filter(Boolean).join(', ') || r.category;
+const paceOf = r => PACES[r.pace] ? r.pace : guessPace(r), paceCss = k => k === 'quick' ? 'quick2' : k;
+const meta = r => `<span class="pace ${paceCss(paceOf(r))}">${PACES[paceOf(r)][0]}</span>${r.servings ? `<span>${esc(portions(r.servings))}</span>` : ''}`;
 
 function cards() {
   const q = fold(query.trim());
-  const l = recipes.filter(r => (!cat || r.category === cat) && (!q || fold(r.title + ' ' + r.ing.join(' ')).includes(q)));
-  return l.length ? l.map(r => `<a class="card" href="#p/${esc(r.id)}"><span class="pic">${pic(r)}</span><span class="info"><strong>${typo(r.title)}</strong><small>${esc(meta(r))}</small></span>${icon(I.next)}</a>`).join('')
-    : '<p class="soft none">Nie ma takiego przepisu. Spróbuj innego słowa lub składnika.</p>';
+  const l = recipes.filter(r => (!cat || r.category === cat) && (!tempo || paceOf(r) === tempo) && (!q || fold(r.title + ' ' + r.ing.join(' ')).includes(q)));
+  return l.length ? l.map(r => `<a class="card" href="#p/${esc(r.id)}"><span class="pic">${setting('miniatury') ? pic(r) : tile(r)}</span><span class="info"><strong>${typo(r.title)}</strong><small>${meta(r)}</small></span>${icon(I.next)}</a>`).join('')
+    : '<p class="soft none">Nie ma takiego przepisu. Zmień słowo, kategorię albo czas.</p>';
+}
+/** Filtry schowane pod przyciskiem obok wyszukiwania. */
+function filterSheet() {
+  const has = f => recipes.some(f), n = $$('.card', view).length;
+  openSheet('Filtruj', `<h3>Rodzaj</h3><div class="chips wrap">${['', ...CATEGORIES.filter(c => has(r => r.category === c))].map(c => `<button data-act="cat" data-v="${c}" aria-pressed="${c === cat}">${c ? food(catFood(c)) : ''}${c || 'Wszystkie'}</button>`).join('')}</div>
+    <h3>Ile to trwa</h3><div class="chips wrap">${Object.keys(PACES).filter(k => has(r => paceOf(r) === k)).map(k => `<button data-act="tempo" data-v="${k}" aria-pressed="${k === tempo}"><i class="dot ${paceCss(k)}"></i>${PACES[k][0]}</button>`).join('')}</div>
+    <button class="btn main" data-act="closesheet">Pokaż przepisy: ${n}</button>${cat || tempo ? '<button class="btn" data-act="nofilter">Wyczyść filtry</button>' : ''}`);
 }
 function home() {
   const used = CATEGORIES.filter(c => recipes.some(r => r.category === c));
   if (cat && !used.includes(cat)) cat = '';
+  const paces = Object.keys(PACES).filter(k => recipes.some(r => paceOf(r) === k)); if (tempo && !paces.includes(tempo)) tempo = '';
+  const parade = [...new Set([...recipes.map(motif), 'pizza', 'chanterelle', 'garlic', 'pasta', 'onionsoup', 'broccoli'])].slice(0, 6);
   const install = iOS && !standalone ? `<div class="note"><strong>Najpierw dodaj aplikację do ekranu początkowego.</strong> W Safari wybierz Udostępnij, a potem „Do ekranu początkowego”. Przepisy zapisane w Safari nie przejdą do aplikacji z ikony.</div>` : '';
   view.className = 'home';
   view.innerHTML = `<div class="band"><header class="top"><h1>Moje przepisy</h1>
     ${recipes.length ? `<button class="round" data-act="book" aria-label="Książka do druku (PDF)">${icon(I.book)}</button>` : ''}
-    <button class="round" data-act="settings" aria-label="Ustawienia">${icon(I.gear)}</button></header><div class="parade" aria-hidden="true">${['pizza', 'avocado', 'burger', 'pasta', 'fries', 'broccoli'].map(food).join('')}</div></div>${install}
-    ${recipes.length ? `<label class="search">${icon(I.search)}<input id="q" type="search" placeholder="Szukaj nazwy lub składnika" value="${esc(query)}" enterkeyhint="search" autocomplete="off"></label>
-    ${used.length > 1 ? `<div class="chips">${['', ...used].map(c => `<button data-act="cat" data-v="${c}" aria-pressed="${c === cat}">${c ? food(catFood(c)) : ''}${c || 'Wszystkie'}</button>`).join('')}</div>` : ''}
+    <button class="round" data-act="settings" aria-label="Ustawienia">${icon(I.gear)}</button></header><div class="parade" aria-hidden="true">${parade.map(food).join('')}</div></div>${install}
+    ${recipes.length ? `<div class="find"><label class="search">${icon(I.search)}<input id="q" type="search" placeholder="Szukaj nazwy lub składnika" value="${esc(query)}" enterkeyhint="search" autocomplete="off"></label>${used.length > 1 || paces.length > 1 ? `<button class="round${cat || tempo ? ' lit' : ''}" data-act="filter" aria-label="Filtruj przepisy">${icon(I.funnel)}</button>` : ''}</div>
+    ${cat || tempo ? `<div class="chips on">${[cat && ['cat', '', cat], tempo && ['tempo', tempo, PACES[tempo][0]]].filter(Boolean).map(([act, v, n]) => `<button data-act="${act}" data-v="${v}" aria-label="Wyłącz filtr: ${n}">${n}${icon(I.close)}</button>`).join('')}</div>` : ''}
     <div class="list" id="grid">${cards()}</div>`
     : `<div class="empty"><h2>Dodaj pierwszy przepis</h2>
       <p class="soft">Zrób zdjęcie kartki lub strony z książki, wybierz zrzut ekranu albo wklej link. Aplikacja sama wypełni składniki i kroki.</p>
@@ -121,10 +131,10 @@ function recipe(r) {
   const base = r.servings, max = base ? Math.max(12, base * 3) : 4, val = scale[r.id] ?? (base || 1), [a, b] = scaleText(r), scalable = r.ing.some(l => parseIngredient(l).qty != null);
   view.className = 'recipe';
   const panels = [['ing', 'Składniki', r.ing.length], ['steps', 'Kroki', todo.length], ['notes', 'Notatki', r.notes], ['src', 'Źródło', true]].filter(p => p[2]), tab = panels.some(p => p[0] === tabs[r.id]) ? tabs[r.id] : panels[0][0];
-  const facts = [[I.clock, r.minutes && minutes(r.minutes).replace(' godz.', ' h'), 'Czas'], [I.people, r.servings, 'Porcje'], [I.text, todo.length, 'Kroki']].filter(x => x[1]);
+  const facts = [[I.people, r.servings, 'Porcje'], [I.text, todo.length, 'Kroki']].filter(x => x[1]);
   view.innerHTML = `<header class="bar"><a class="round wide" href="#" data-act="home">${icon(I.back)}Przepisy</a><button class="round" data-act="menu" aria-label="Więcej">${icon(I.dots)}</button></header>
-    <div class="hero${r.photo ? '' : ' bare ' + motif(r).color}">${pic(r)}</div>
-    <div class="body"><h1>${typo(r.title)}</h1><p class="soft meta">${esc(r.category)}</p>
+    <div class="hero${r.photo ? '' : ' bare'}">${pic(r)}</div>
+    <div class="body"><h1>${typo(r.title)}</h1><p class="soft meta"><button class="pace ${paceCss(paceOf(r))}" data-act="pace" aria-label="Czas: ${PACES[paceOf(r)][0]}. Zmień">${icon(I.clock)}${PACES[paceOf(r)][0]}</button>${esc(r.category)}</p>
     ${facts.length ? `<dl class="facts">${facts.map(([i, v, n]) => `<div>${icon(i)}<dd>${esc(v)}</dd><dt>${n}</dt></div>`).join('')}</dl>` : ''}
     ${panels.length > 1 ? `<nav class="tabs" role="tablist">${panels.map(([k, n]) => `<button role="tab" data-act="tab" data-v="${k}" aria-selected="${k === tab}">${n}</button>`).join('')}</nav>` : ''}
     ${r.ing.length ? `<section data-tab="ing" ${tab === 'ing' ? '' : 'hidden'}>${scalable ? `<div class="scale"><div><strong id="sv" class="num">${a}</strong><small id="sf">${b}</small></div>
@@ -132,7 +142,7 @@ function recipe(r) {
       <input id="range" type="range" min="${base ? 1 : .25}" max="${max}" step="${base ? 1 : .25}" value="${val}" aria-label="Liczba porcji" aria-valuetext="${a}" style="--p:${pct(val, base ? 1 : .25, max)}">
       ${base ? '' : `<button class="ln" data-act="edit">Wpisz liczbę porcji</button>`}</div>` : ''}
       <div class="ings">${r.ing.map((l, i) => ingRow(r, l, i)).join('')}</div></section>` : ''}
-    ${todo.length ? `<section data-tab="steps" ${tab === 'steps' ? '' : 'hidden'}><ol class="steps">${todo.map(({ s, stage }, i) => `<li>${stage && stage !== todo[i - 1]?.stage ? `<h3>${typo(stage)}</h3>` : ''}<button data-act="cook" data-i="${i}" ${at[r.id] === i ? 'class="here"' : ''}><i class="${STEP_COLORS[i % STEP_COLORS.length]}">${i + 1}</i><span>${typo(s)}</span></button></li>`).join('')}</ol></section>` : ''}
+    ${todo.length ? `<section data-tab="steps" ${tab === 'steps' ? '' : 'hidden'}><ol class="steps">${todo.map(({ s, stage }, i) => `<li>${stage && stage !== todo[i - 1]?.stage ? `<h3>${typo(stage)}</h3>` : ''}<button data-act="cook" data-i="${i}" ${at[r.id] === i ? 'class="here"' : ''}><i>${i + 1}</i><span>${typo(s)}</span></button></li>`).join('')}</ol></section>` : ''}
     ${r.notes ? `<section data-tab="notes" ${tab === 'notes' ? '' : 'hidden'}><p class="notes">${typo(r.notes)}</p></section>` : ''}
     <section data-tab="src" ${tab === 'src' ? '' : 'hidden'}></section></div>`;
   drawSource(r);
@@ -178,6 +188,7 @@ function render() {
   if (location.hash && !r) { history.replaceState(null, '', location.pathname); }
   r ? recipe(r) : home();
   const now = r?.id || ''; if (last !== now) { scrollTo(0, now ? 0 : homeScroll); last = now; }
+  if (!cook.open && !full.open) bars();
 }
 let homeScroll = 0;
 addEventListener('scroll', () => { if (last === '' && !location.hash) homeScroll = scrollY; }, { passive: true });
@@ -189,17 +200,16 @@ async function keepAwake(on) {
   try { if (on) { wake ||= await navigator.wakeLock?.request('screen'); wake?.addEventListener('release', () => { wake = null; }); } else { await wake?.release(); wake = null; } } catch { wake = null; }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && cook.open) keepAwake(true); });
-const STEP_COLORS = ['yolk', 'pink', 'lime', 'sky', 'tomato'];
 function openCook(i) { cooking = current(); step = i; if (!cooking) return; path = plan(cooking); needs = planIngredients(path, cooking.ing.map(parseIngredient)); drawCook(); if (!cook.open) cook.showModal(); keepAwake(true); }
 /** Ilustracja kroku: rozpoznany składnik albo motyw przepisu. */
-const stepFood = (used, r) => [['egg', /^jaj/], ['tomato', /pomidor|papryk/], ['broccoli', /broku|warzyw/], ['avocado', /awokad/], ['fish', /ryb|losos|dorsz/], ['pasta', /makaron|spaghetti/], ['fries', /ziemniak/], ['bread', /chleb|bulk/]].find(([, re]) => used.some(p => re.test(fold(p.name))))?.[0] || motif(r).k;
+const stepFood = (used, r) => [['egg', /^jaj/], ['tomato', /pomidor|papryk/], ['broccoli', /broku|warzyw/], ['chanterelle', /kurk/], ['mushroom', /grzyb|pieczark|boczniak/], ['garlic', /czosn/], ['dough', /drozdz/], ['pasta', /makaron|spaghetti/], ['fries', /ziemniak/], ['bread', /chleb|bulk/]].find(([, re]) => used.some(p => re.test(fold(p.name))))?.[0] || motif(r);
 function drawCook(dir = 0) {
   const r = cooking, n = path.length, { s, stage } = path[step], f = factorOf(r), used = needs(step);
   const fixed = Math.abs(f - 1) > 0.001 && /\d\s*(?:g|dag|kg|ml|l|szkl|łyż|szt)/i.test(s);
-  at[r.id] = step; cook.className = STEP_COLORS[step % STEP_COLORS.length]; bars(getComputedStyle(cook).backgroundColor);
+  at[r.id] = step; bars(getComputedStyle(cook).backgroundColor);
   cook.innerHTML = `<div class="cook"><header><button class="round wide" data-act="endcook">${icon(I.close)}Cały przepis</button><strong>${esc(r.title)}</strong></header>
     <nav class="dots" aria-label="Kroki">${path.map((_, i) => `<button data-act="goto" data-i="${i}" class="${i < step ? 'done' : ''}" ${i === step ? 'aria-current="step"' : ''} aria-label="Krok ${i + 1}"></button>`).join('')}</nav>
-    <div class="now ${dir > 0 ? 'fwd' : dir < 0 ? 'rev' : ''}" tabindex="-1"><div class="count"><span>Krok ${step + 1} z ${n}${stage ? `<small>${typo(stage)}</small>` : ''}</span>${food(used.length ? stepFood(used, r) : motif(r).k)}</div><p class="say ${s.length > 260 ? 'long' : s.length > 130 ? 'mid' : ''}">${typo(s)}</p>
+    <div class="now ${dir > 0 ? 'fwd' : dir < 0 ? 'rev' : ''}" tabindex="-1"><div class="count"><span>Krok <b>${step + 1}</b> z ${n}${stage ? `<small>${typo(stage)}</small>` : ''}</span>${food(used.length ? stepFood(used, r) : motif(r))}</div><p class="say ${s.length > 260 ? 'long' : s.length > 130 ? 'mid' : ''}">${typo(s)}</p>
       ${timers(s).map(t => `<button class="timer" data-act="timer" data-s="${t.sec}">${icon(I.clock)}Minutnik ${t.label}</button>`).join('')}
       ${used.length ? `<div class="need">${used.map(p => `<div><span>${esc(p.name)}${p.from ? `<small>${esc(p.from)}</small>` : ''}</span><b>${esc(amount(p, f))}</b></div>`).join('')}</div>` : ''}
       ${fixed ? `<p class="warn">Tekst kroku podaje ilości z oryginału. Przeliczone na ${r.servings ? esc(portions(scale[r.id])) : times(f) + ' × przepis'} są na liście składników.</p>` : ''}</div>
@@ -220,7 +230,7 @@ cook.addEventListener('close', () => {
   clocks(); update();
 });
 /** Kolor paska stanu telefonu taki jak ekran pod nim. */
-function bars(c) { document.body.style.background = c || ''; for (const m of $$('meta[name=theme-color]')) m.content = c || '#ffd95a'; }
+function bars(c) { document.body.style.background = c || ''; for (const m of $$('meta[name=theme-color]')) m.content = c || '#0b0a10'; }
 let touch = null;
 cook.addEventListener('touchstart', e => { touch = e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, { passive: true });
 cook.addEventListener('touchend', e => {
@@ -294,7 +304,7 @@ let busy = false, job = 0;
 async function read(work, retry) {
   const id = ++job; busy = true;
   const progress = m => { if (id === job && $('#prog')) $('#prog').textContent = m; };
-  openSheet('Odczytuję przepis', `<div class="wait"><div class="juggle" aria-hidden="true">${['tomato', 'pizza', 'broccoli'].map(food).join('')}</div><p id="prog" role="status">Chwileczkę…</p><button class="btn" data-act="abort">Anuluj</button></div>`);
+  openSheet('Odczytuję przepis', `<div class="wait"><div class="juggle" aria-hidden="true">${['tomato', 'pizza', 'chanterelle'].map(food).join('')}</div><p id="prog" role="status">Chwileczkę…</p><button class="btn" data-act="abort">Anuluj</button></div>`);
   try {
     const r = await work(progress);
     if (id !== job) return;
@@ -349,7 +359,8 @@ function editor(r = {}, fromScan) {
   full.innerHTML = `<form data-form="recipe" novalidate><header class="fbar"><button type="button" class="round wide" data-act="cancel">${icon(I.close)}Anuluj</button><strong tabindex="-1" autofocus>${r.id ? 'Edycja' : 'Nowy przepis'}</strong><button class="b">Zapisz</button></header>
     <div class="fbody"><div id="check"></div><div id="cover"></div>
     <label class="f name">Nazwa<textarea name="title" rows="1" maxlength="160" placeholder="Np. Zupa pomidorowa">${esc(r.title)}</textarea></label>
-    <div class="tiles">${field('servings', 'Porcje', I.people, r.servings)}${field('minutes', 'Minuty', I.clock, r.minutes)}<label class="tile2 kind">${icon(I.book)}<span>Kategoria</span><select name="category">${CATEGORIES.map(c => `<option${c === (r.category || 'Dania główne') ? ' selected' : ''}>${c}</option>`).join('')}</select></label></div>
+    <div class="tiles two2">${field('servings', 'Porcje', I.people, r.servings)}<label class="tile2 kind">${icon(I.book)}<span>Kategoria</span><select name="category">${CATEGORIES.map(c => `<option${c === (r.category || 'Dania główne') ? ' selected' : ''}>${c}</option>`).join('')}</select></label></div>
+    <fieldset class="pick"><legend>Ile to trwa</legend>${Object.entries(PACES).map(([k, [n]]) => `<label><input type="radio" name="pace" value="${k}" ${k === paceOf(r) ? 'checked' : ''}><span style="--c:var(--${k})"><i class="dot ${paceCss(k)}"></i>${n}</span></label>`).join('')}</fieldset>
     <nav class="tabs" role="tablist">${[['ing', 'Składniki'], ['steps', 'Kroki'], ['notes', 'Notatki']].map(([k, n]) => `<button type="button" role="tab" data-act="formtab" data-v="${k}">${n}</button>`).join('')}</nav>
     <section data-form-tab="ing"></section><section data-form-tab="steps"></section>
     <section data-form-tab="notes"><label class="f">Notatki<textarea name="notes" rows="5" placeholder="Wskazówki, zamienniki, uwagi">${esc(r.notes)}</textarea></label></section></div></form>`;
@@ -364,7 +375,7 @@ function drawForm() {
     return item('ing', i, 'erow' + (draft.doubt.has(l) ? ' odd' : ''), `<b>${esc(amount(p))}</b><span>${typo(p.name)}${draft.doubt.has(l) ? '<small>Sprawdź ilość</small>' : ''}</span>`);
   }).join('')}</div>${add('ing', 'Składnik', 'Część')}`;
   let n = 0;
-  $('[data-form-tab=steps]', full).innerHTML = `${draft.steps.length ? `<p class="hint top">Dotknij kroku, aby go poprawić.</p>` : ''}<div class="erows">${draft.steps.map((s, i) => { const h = stepHead(s); return h ? item('steps', i, 'erow head', `<strong>${esc(h)}</strong>`) : item('steps', i, 'erow step', `<i class="${STEP_COLORS[n % STEP_COLORS.length]}">${++n}</i><span>${typo(s)}</span>`); }).join('')}</div>${add('steps', 'Krok', 'Etap')}`;
+  $('[data-form-tab=steps]', full).innerHTML = `${draft.steps.length ? `<p class="hint top">Dotknij kroku, aby go poprawić.</p>` : ''}<div class="erows">${draft.steps.map((s, i) => { const h = stepHead(s); return h ? item('steps', i, 'erow head', `<strong>${esc(h)}</strong>`) : item('steps', i, 'erow step', `<i>${++n}</i><span>${typo(s)}</span>`); }).join('')}</div>${add('steps', 'Krok', 'Etap')}`;
   for (const x of $$('[data-form-tab]', full)) x.hidden = x.dataset.formTab !== formTab.v;
   for (const b of $$('.tabs button', full)) b.setAttribute('aria-selected', b.dataset.v === formTab.v);
   drawCheck();
@@ -414,7 +425,7 @@ async function submitRecipe(form) {
   if (saving) return;
   const d = new FormData(form), title = d.get('title').replace(/\s+/g, ' ').trim();
   if (!title) { toast('Wpisz nazwę przepisu.'); return form.elements.title.focus(); }
-  const r = clean({ ...draft, id: draft.id || uid(), title, category: d.get('category'), servings: parseInt(d.get('servings')), minutes: parseInt(d.get('minutes')), notes: d.get('notes') });
+  const r = clean({ ...draft, id: draft.id || uid(), title, category: d.get('category'), servings: parseInt(d.get('servings')), pace: d.get('pace'), notes: d.get('notes') });
   if (!r.ing.length && !r.steps.length) return toast('Dodaj składniki albo kroki.');
   let lost = false; saving = true;
   try {
@@ -440,7 +451,7 @@ function onePdf(r) {
 }
 async function runPdf(list, opt, name) {
   busy = true; const id = ++job;
-  openSheet('Przygotowuję PDF', `<div class="wait"><div class="juggle" aria-hidden="true">${['tomato', 'pizza', 'broccoli'].map(food).join('')}</div><p id="prog" role="status">Chwileczkę…</p></div>`);
+  openSheet('Przygotowuję PDF', `<div class="wait"><div class="juggle" aria-hidden="true">${['tomato', 'pizza', 'chanterelle'].map(food).join('')}</div><p id="prog" role="status">Chwileczkę…</p></div>`);
   try {
     const { makePdf } = await import('./pdf.js');
     const blob = await makePdf(list, opt, m => { if ($('#prog')) $('#prog').textContent = m; });
@@ -461,6 +472,7 @@ function settingsSheet() {
       <ol class="how"><li>Otwórz stronę Google i zaloguj się.<a class="btn" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Otwórz stronę Google</a></li><li>Utwórz klucz przyciskiem „Create API key” i skopiuj go. Nie włączaj tam płatności (Billing).</li><li>Wróć tutaj i wklej klucz.</li></ol>
       <form data-form="key"><label class="f">Klucz<input name="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required></label><button class="btn main">Sprawdź i włącz</button></form>
       <p class="hint">Klucz zostaje w tym telefonie. Zdjęcia i teksty przepisów trafiają do Google, który w darmowym wariancie może ich używać do ulepszania swoich usług.</p>`}
+    <h3>Obrazki na liście</h3><div class="chips pics">${[['', 'Ikony'], ['zdjecia', 'Zdjęcia potraw']].map(([v, n]) => `<button data-act="thumbs" data-v="${v}" aria-pressed="${v === (setting('miniatury') || '')}">${n}</button>`).join('')}</div>
     <h3>Kopia zapasowa</h3><p class="soft">Przepisy są tylko w tym telefonie. Usunięcie aplikacji je kasuje.</p>
     <div class="two"><button class="btn" data-act="export" ${recipes.length ? '' : 'disabled'}>Zapisz kopię</button><button class="btn" data-act="import">Wczytaj kopię</button></div><p class="hint">Wersja aplikacji: ${VERSION}</p>`);
 }
@@ -494,7 +506,12 @@ async function setLink(url) {
 /* ---------- Zdarzenia ---------- */
 const acts = {
   add: addSheet, settings: settingsSheet, closesheet: () => sheet.close(), book: bookSheet, import: importBackup,
-  cat: b => { cat = b.dataset.v; home(); }, sample: async () => { const r = clean(SAMPLE); await save(r); location.hash = 'p/' + r.id; },
+  cat: b => { cat = b.dataset.v; home(); if (sheet.open) filterSheet(); }, tempo: b => { tempo = tempo === b.dataset.v ? '' : b.dataset.v; home(); if (sheet.open) filterSheet(); },
+  filter: filterSheet, nofilter: () => { cat = tempo = ''; home(); sheet.close(); },
+  pace: () => { const now = paceOf(current()); openSheet('Ile to trwa', `<div class="opts">${Object.entries(PACES).map(([k, [n, d]]) => `<button class="opt" data-act="setpace" data-v="${k}" aria-pressed="${k === now}"><i class="dot ${paceCss(k)}"></i><span><strong>${n}</strong><small>${d}</small></span>${k === now ? icon(I.check) : ''}</button>`).join('')}</div>`); },
+  setpace: async b => { try { await save({ ...current(), pace: b.dataset.v }); } catch { return toast('Nie udało się zapisać.'); } sheet.close(); render(); },
+  thumbs: b => { setting('miniatury', b.dataset.v); render(); settingsSheet(); },
+  sample: async () => { const r = clean(SAMPLE); await save(r); location.hash = 'p/' + r.id; },
   photos: () => choose('scan'), cover: () => choose('cover'), nocover: () => { draft.photo = null; dirty = true; drawCover(); },
   rescan: () => read(p => fromImages(scans, ai(), p).then(r => ({ ...r, scans })), msg => openSheet('Nie udało się', `<p class="err">${esc(msg)}</p><button class="btn main" data-act="photos">Wybierz inne zdjęcie</button>`)),
   link: () => linkSheet(), paste: () => pasteSheet(), blank: () => { sheet.close(); editor(); },
@@ -566,6 +583,8 @@ document.addEventListener('submit', e => {
 /* ---------- Start ---------- */
 setting('klucz', ''); setting('model', ''); // po dawnym płatnym odczycie
 try { recipes = await store('readonly', s => s.getAll()); byDate();
+  // Jednorazowo: sosy dodane, zanim powstała ich kategoria
+  if (!setting('sosy')) { for (const r of recipes) if (r.category !== 'Sosy' && guessCategory(r.title) === 'Sosy') await save({ ...r, category: 'Sosy' }); setting('sosy', '1'); }
   // Zdjęcia źródłowe usuniętych przepisów (do tej pory działało „Cofnij”)
   sources('readonly', s => s.getAllKeys()).then(ids => { const gone = ids.filter(id => !recipes.some(r => r.id === id)); if (gone.length) return sources('readwrite', s => { gone.forEach(id => s.delete(id)); }); }).catch(() => {});
 } catch { toast('Pamięć przeglądarki jest zablokowana, więc przepisy się nie zapiszą.'); }

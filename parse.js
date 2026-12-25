@@ -1,6 +1,6 @@
 /* Rozumienie tekstu przepisu: ilości, jednostki, sekcje, dane strukturalne ze stron. Bez dostępu do DOM. */
 
-export const CATEGORIES = ['Śniadania', 'Zupy', 'Dania główne', 'Sałatki', 'Przekąski', 'Desery', 'Wypieki', 'Napoje', 'Przetwory', 'Inne'];
+export const CATEGORIES = ['Śniadania', 'Zupy', 'Dania główne', 'Sałatki', 'Sosy', 'Przekąski', 'Desery', 'Wypieki', 'Napoje', 'Przetwory', 'Inne'];
 
 /* Formy: [1, 2–4, 5+, ułamek]; dalej wzorzec rozpoznający jednostkę. */
 const UNITS = [
@@ -415,9 +415,27 @@ export function fromHtml(html) {
   return null;
 }
 
+/** Ile czasu trzeba zarezerwować: jedna z czterech kategorii zamiast minut. */
+export const PACES = { quick: ['Od ręki', 'Do godziny'], hours: ['Kilka godzin', 'Zrobisz tego samego dnia'], better2: ['Najlepiej w dwa dni', 'Da się w jeden, ale po nocy lepsze'], only2: ['Tylko w dwa dni', 'Musi odstać do następnego dnia'] };
+export function guessPace(r) {
+  let best = 0;
+  for (const s of [...(r.steps || []), ...String(r.notes || '').split('\n')].flatMap(s => s.split(/[.!?;](?=\s|$)/)).map(fold)) {
+    if (/przechow|trwal|zuzy[jc]|wytrzym|zamroz|zamraz/.test(s)) continue; // ile postoi gotowe, a nie ile się robi
+    const maybe = /najlep|lepiej|lepsz|smaczniejsz|mozna|mozesz|opcjonal|jesli|warto|idealn/.test(s);
+    const h = [...s.matchAll(/(\d+)(?:\s*[-–]\s*(\d+))?\s*(?:h\b|godz)/g)].map(m => [+m[1], +(m[2] || m[1])]);
+    const night = /(na|przez) (cala )?noc(?![a-z])|nastepn\S* (dnia|dzien)|dzien (wczesniej|przed)|drugi(ego)? d(nia|zien)|(?<![a-z])dob[aey](?![a-z])|\d dni(?![a-z])/.test(s);
+    if (night || h.some(x => x[0] >= 12)) best = Math.max(best, maybe ? 2 : 3);
+    else if (h.some(x => x[1] >= 16)) best = Math.max(best, 2);
+    else if (h.some(x => x[0] >= 1) && !maybe) best = Math.max(best, 1);
+  }
+  if (r.minutes >= 1080) best = 3;
+  const total = r.minutes || (r.steps || []).reduce((n, s) => n + (timers(s)[0]?.sec || 0) / 60, 0);
+  return Object.keys(PACES)[Math.max(best, total > 60 ? 1 : 0)];
+}
+
 export function guessCategory(t) {
   t = fold(t);
-  const hit = [['Zupy', /zup|rosol|barszcz|zurek|krem z|chlodnik|soup/], ['Wypieki', /ciast|sernik|chleb|bulk|drozdz|babk|muffin|piernik|szarlot|jableczn|tort|makowiec|wypiek|cake|bread/],
+  const hit = [['Sosy', /^(\S+ )?(sos|dip|pesto|majonez|ketchup|winegret|salsa|aioli|tzatziki)(?![a-z])/], ['Zupy', /zup|rosol|barszcz|zurek|krem z|chlodnik|soup/], ['Wypieki', /ciast|sernik|chleb|bulk|drozdz|babk|muffin|piernik|szarlot|jableczn|tort|makowiec|wypiek|cake|bread/],
     ['Desery', /deser|lody|mus |budyn|krem|panna|tiramisu|dessert|ciastecz/], ['Sałatki', /salat|surowk|salad/], ['Śniadania', /sniadan|owsian|jajeczn|omlet|pancake|breakfast|twarozek/],
     ['Napoje', /napoj|koktajl|smoothie|lemoniad|kompot|herbat|drink/], ['Przetwory', /dzem|konfitur|ogork.*kiszon|przetwor|marynowan/], ['Przekąski', /przekask|dip|hummus|pasta do chleba|przystawk/],
     ['Dania główne', /obiad|kurczak|makaron|pierog|kotlet|gulasz|bigos|golabk|schab|ryz|zapiekan|pizza|risotto|ryb|losos|danie|main|curry|placki|nalesnik/]].find(([, re]) => re.test(t));

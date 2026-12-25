@@ -1,10 +1,9 @@
 /* Skład książki do druku: prawdziwy, wektorowy PDF z osadzonymi polskimi krojami. */
-import { parseIngredient, amount, portions, minutes, tidy, stepHead } from './parse.js';
+import { parseIngredient, amount, portions, PACES, guessPace, tidy, stepHead } from './parse.js';
 import { loadImage } from './read.js';
-import { motif, foodUri, HEX } from './food.js';
+import { motif, foodUri } from './food.js';
 
-const INK = [23, 56, 44], RIM = [214, 55, 23], SOFT = [84, 105, 95], LINE = [214, 225, 208];
-const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const INK = [20, 18, 26], RIM = [214, 18, 52], SOFT = [98, 94, 108], LINE = [222, 220, 228];
 const pdfText = s => tidy(s).replace(/(\d)?⅓/g, (m, d) => (d ? d + ' ' : '') + '1/3').replace(/(\d)?⅔/g, (m, d) => (d ? d + ' ' : '') + '2/3').replace(/⅙/g, '1/6')
   .replace(/[\u202f\u2009]/g, '\u00a0').replace(/→/g, '->').replace(/[^\u0020-\u017f\u2013\u2014\u2018-\u201e\u2022\u2026\u20ac\u215b-\u215e]/g, '');
 
@@ -25,7 +24,7 @@ async function cover(src, w, h, r) {
   return c.toDataURL('image/jpeg', 0.86);
 }
 
-/** Ilustracja jako PNG na podanym tle. */
+/** Ilustracja jako PNG na przezroczystym tle. */
 const pngs = {};
 async function sticker(k, turn) {
   const id = k + turn; if (pngs[id]) return pngs[id];
@@ -37,7 +36,7 @@ async function sticker(k, turn) {
 /** list: [{recipe, factor, servings}]; opt: {title, format: 'a4'|'a5', book} → Blob */
 export async function makePdf(list, { title = 'Książka kucharska', format = 'a4', book = false } = {}, progress = () => {}) {
   const [{ jsPDF }, f] = await Promise.all([import('./vendor/jspdf.js'),
-    fonts ||= Promise.all(['bricolage.ttf', 'figtree-400.ttf', 'figtree-700.ttf'].map(b64)).catch(e => { fonts = null; throw e; })]);
+    fonts ||= Promise.all(['shoulders.ttf', 'figtree-400.ttf', 'figtree-700.ttf'].map(b64)).catch(e => { fonts = null; throw e; })]);
   const doc = new jsPDF({ unit: 'mm', format, compress: true });
   [['Head', 'normal'], ['Text', 'normal'], ['Text', 'bold']].forEach(([n, s], i) => { doc.addFileToVFS(`f${i}.ttf`, f[i]); doc.addFont(`f${i}.ttf`, n, s); });
   doc.setProperties({ title });
@@ -52,14 +51,14 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
   if (book) {
     // Okładka: kolorowa plama, tytuł i ilustracje; rogi strony zostają białe, więc drukuje się na każdej drukarce
     const m = 9 * k, cw = W - 2 * m;
-    doc.setFillColor(...rgb(HEX.yolk)); doc.roundedRect(m, m, cw, H - 2 * m, 10 * k, 10 * k, 'F');
+    doc.setDrawColor(...RIM); doc.setLineWidth(1.1 * k); doc.roundedRect(m, m, cw, H - 2 * m, 8 * k, 8 * k, 'S');
     font('Head', 'normal', 50);
     let y = m + 34 * k; for (const l of wrap(title, cw - 28 * k)) { put(l, m + 13 * k, y); y += 50 * k * PT * 1.02; }
     font('Text', 'normal', 15);
     const n = list.length, d = n % 10, h = n % 100;
     put(`${n} ${n === 1 ? 'przepis' : d >= 2 && d <= 4 && !(h >= 12 && h <= 14) ? 'przepisy' : 'przepisów'}`, m + 13.5 * k, y);
     // Najpierw motywy z tej książki, potem stałe
-    const kinds = [...new Set([...list.map(x => motif(x.recipe).k), 'pizza', 'burger', 'avocado', 'fries', 'pasta', 'tomato', 'cake', 'broccoli', 'drink'])].slice(0, 9);
+    const kinds = [...new Set([...list.map(x => motif(x.recipe)), 'pizza', 'chanterelle', 'garlic', 'onionsoup', 'pasta', 'tomato', 'dough', 'broccoli', 'fries'])].slice(0, 9);
     const size = 44 * k, top = H - m - 3 * size - 26 * k;
     for (const [i, kind] of kinds.entries()) await put1(kind, m + 12 * k + (i % 3) * ((cw - 24 * k - size) / 2), top + Math.floor(i / 3) * (size + 7 * k) + (i % 3 === 1 ? 4 * k : 0), size, [6, -5, 7][i % 3]);
   }
@@ -104,11 +103,11 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
     const m = motif(r), ph = r.photo ? photoH * k : 25 * k, pw = r.photo ? ph * 1.45 : ph, tw = full - pw - 8 * k;
     let ts = 27; font('Head', 'normal', ts); let title = wrap(r.title, tw);
     while (title.length > (r.photo ? 3 : 2) && ts > 17) { ts -= 2; font('Head', 'normal', ts); title = wrap(r.title, tw); }
-    const tl = ts * k * PT * 1.08, meta = [r.category, servings ? portions(servings) : factor !== 1 ? `× ${String(factor).replace('.', ',')}` : null, r.minutes ? minutes(r.minutes) : null].filter(Boolean).join('   •   ');
+    const tl = ts * k * PT * 1.08, meta = [r.category, servings ? portions(servings) : factor !== 1 ? `× ${String(factor).replace('.', ',')}` : null, PACES[r.pace || guessPace(r)][0]].filter(Boolean).join('   •   ');
     const hh = title.length * tl + 6 * k, top = y + Math.max(0, (ph - hh) / 2);
     add(0, async () => {
       if (r.photo) { try { doc.addImage(await cover(r.photo, pw, ph, 3.5 * k), 'JPEG', W - m1 - pw, m1, pw, ph); } catch { /* bez zdjęcia */ } }
-      else { doc.setFillColor(...rgb(HEX[m.color])); doc.circle(W - m1 - ph / 2, m1 + ph / 2, ph / 2, 'F'); await put1(m.k, W - m1 - ph / 2 - 9.5 * k, m1 + ph / 2 - 9.5 * k, 19 * k, 5); }
+      else { await put1(m, W - m1 - ph, m1, ph, 5); }
       font('Head', 'normal', ts); title.forEach((l, i) => doc.text(l, m1, top + tl * (i + 0.78)));
       font('Text', 'normal', 10.5, SOFT); put(meta, m1, top + title.length * tl + 4.2 * k);
     });
@@ -126,7 +125,7 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
         let f = room > 0 ? balance(rest, cols, room) : null;
         if (!f) { f = room > 24 * k ? fill(rest, cols, room) : null; if (!f?.used) { page++; y = m1; if (page > 40) throw new Error('pdf'); continue; } }
         const p = page, at = y;
-        if (panel) add(p, () => { doc.setFillColor(243, 247, 237); doc.roundedRect(m1, at, full, f.h + 2 * pad, 4 * k, 4 * k, 'F'); });
+        if (panel) add(p, () => { doc.setFillColor(245, 244, 248); doc.roundedRect(m1, at, full, f.h + 2 * pad, 4 * k, 4 * k, 'F'); });
         f.cols.forEach((c, i) => c.forEach(([it, dy]) => add(p, () => it.draw(x0 + i * (w + GAP), at + pad + dy))));
         y += f.h + 2 * pad; rest = rest.slice(f.used);
         if (rest.length) { page++; y = m1; }
@@ -162,13 +161,13 @@ export async function makePdf(list, { title = 'Książka kucharska', format = 'a
     let n = 0;
     for (const s of r.steps) {
       const stage = stepHead(s); if (stage) { items.push(heading(stage, w, items.length ? 3 * k * z : 0)); continue; }
-      const no = String(++n), dot = rgb(HEX[['yolk', 'pink', 'lime', 'sky', 'tomato'][(n - 1) % 5]]);
+      const no = String(++n);
       font('Text', 'normal', size); const t = wrap(s, w - inset);
       // Bardzo długi krok może przejść do następnej kolumny
       for (let i = 0; i < t.length; i += 6) {
         const part = t.slice(i, i + 6);
         items.push({ h: part.length * lh, before: i ? 0 : 1.5 * k * z, draw: (x, at) => {
-          if (!i) { const c = at + lh / 2; doc.setFillColor(...dot); doc.circle(x + 2.3 * k, c, 2.3 * k, 'F'); font('Text', 'bold', 8); doc.text(no, x + 2.3 * k, c + 1 * k, { align: 'center' }); }
+          if (!i) { const c = at + lh / 2; doc.setFillColor(...RIM); doc.circle(x + 2.3 * k, c, 2.3 * k, 'F'); font('Text', 'bold', 8, [255, 255, 255]); doc.text(no, x + 2.3 * k, c + 1 * k, { align: 'center' }); }
           font('Text', 'normal', size); part.forEach((l, j) => doc.text(l, x + inset, at + base + j * lh));
         } });
       }
